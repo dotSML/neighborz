@@ -4,19 +4,776 @@ import type {
   HouseMapId,
   HouseMapSpec,
   NeighborBlueprint,
+  ProceduralOrnament,
   TeamId,
   TemplateMapId,
   WallpaperRect,
 } from './types.ts';
 
 /**
- * Six colossal, architecturally intricate 6-story handcrafted template fortresses
+ * Sixteen colossal, architecturally intricate handcrafted template fortresses
  * plus deterministic seeded procedural houses via `generateProceduralHouseSpec`.
  * Coordinates are relative to house anchor X and GROUND_Y (negative Y is up).
  * Street-facing side is +X for left house (Maple), automatically mirrored (-X) for right house (Oak).
  * Every wall, floor slab, prop, turret, and 6-member family spot is mathematically flush for 100% rest stability.
  */
 export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
+  /**
+   * 1. NOTRE-SKY CATHEDRAL — Soaring 8-tier Gothic cathedral with twin bell-towers,
+   * giant luminous stained-glass rose window, external flying buttresses, chandeliers & fireworks vault!
+   */
+  grand_cathedral: (() => {
+    const blocks: BlockBlueprint[] = [];
+    const wallpaperRects: WallpaperRect[] = [];
+    const ornaments: ProceduralOrnament[] = [];
+    const slabH = 22;
+
+    // Story 1 — Grand Vaulted Nave & Cloister (y: 0..-152)
+    const h1 = 130;
+    const f1 = 0;
+    const c1 = f1 - h1 - slabH; // -152
+    const sc1 = f1 - h1 - slabH * 0.5; // -141
+    wallpaperRects.push({ x: 0, y: c1, w: 820, h: h1 + slabH });
+    for (const cx of [-410, -274, -138, 0, 138, 274, 410]) {
+      const isFront = cx === 410;
+      blocks.push({
+        x: cx,
+        y: f1 - h1 * 0.5,
+        w: isFront ? 20 : 24,
+        h: h1,
+        material: isFront ? 'glass' : 'brick',
+        style: isFront ? 'stained_glass' : 'gothic_rib',
+      });
+    }
+    blocks.push({ x: -286, y: sc1, w: 292, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: 0, y: sc1, w: 272, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: 286, y: sc1, w: 292, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: -342, y: f1 - 26, w: 36, h: 52, material: 'prop', propKind: 'steam_boiler' });
+    blocks.push({ x: -206, y: f1 - 28, w: 38, h: 56, material: 'prop', propKind: 'bell' });
+    blocks.push({ x: -69, y: f1 - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+    blocks.push({ x: 69, y: f1 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+    blocks.push({ x: 206, y: f1 - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
+    ornaments.push({
+      kind: 'arch_portico',
+      x: 0,
+      y: f1,
+      supportX: 0,
+      supportY: sc1,
+      supportHalfW: 110,
+      supportHalfH: 14,
+      width: 248,
+      height: h1,
+      accent: '#475569',
+      secondaryAccent: '#fde047',
+    });
+
+    // Story 2 — Triforium Gallery & Grand Nave Span (y: -152..-290)
+    const h2 = 116;
+    const f2 = c1; // -152
+    const c2 = f2 - h2 - slabH; // -290
+    const sc2 = f2 - h2 - slabH * 0.5; // -279
+    wallpaperRects.push({ x: 0, y: c2, w: 796, h: h2 + slabH });
+    for (const cx of [-398, -268, -138, 138, 268, 398]) {
+      const isFront = cx === 398;
+      blocks.push({
+        x: cx,
+        y: f2 - h2 * 0.5,
+        w: isFront ? 20 : 24,
+        h: h2,
+        material: isFront ? 'glass' : 'brick',
+        style: isFront ? 'stained_glass' : 'gothic_rib',
+      });
+    }
+    blocks.push({ x: -280, y: sc2, w: 280, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: 0, y: sc2, w: 272, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: 280, y: sc2, w: 280, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: -333, y: f2 - 28, w: 36, h: 56, material: 'prop', propKind: 'bookshelf' });
+    blocks.push({ x: 0, y: f2 - 28, w: 38, h: 56, material: 'prop', propKind: 'bell' });
+    blocks.push({ x: 333, y: f2 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+
+    // Story 3 — Luminous Rose-Window Clerestory (y: -290..-430)
+    const h3 = 118;
+    const f3 = c2; // -290
+    const c3 = f3 - h3 - slabH; // -430
+    const sc3 = f3 - h3 - slabH * 0.5; // -419
+    wallpaperRects.push({ x: 0, y: c3, w: 768, h: h3 + slabH });
+    for (const cx of [-384, -242, -124, 124, 242, 384]) {
+      const isFront = cx === 384;
+      blocks.push({
+        x: cx,
+        y: f3 - h3 * 0.5,
+        w: isFront ? 20 : 24,
+        h: h3,
+        material: isFront ? 'glass' : 'brick',
+        style: isFront ? 'stained_glass' : 'gothic_rib',
+      });
+    }
+    blocks.push({ x: -265, y: sc3, w: 278, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: 0, y: sc3, w: 244, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: 265, y: sc3, w: 278, h: slabH, material: 'wood', style: 'gothic_rib' });
+    blocks.push({ x: -313, y: f3 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+    blocks.push({ x: -183, y: f3 - 26, w: 28, h: 52, material: 'prop', propKind: 'lantern' });
+    blocks.push({ x: 0, y: f3 - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+    blocks.push({ x: 183, y: f3 - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
+    ornaments.push({
+      kind: 'rose_window',
+      x: 0,
+      y: f3 - h3 * 0.54,
+      supportX: 0,
+      supportY: sc3,
+      supportHalfW: 96,
+      supportHalfH: 14,
+      radius: 48,
+      accent: '#f59e0b',
+      secondaryAccent: '#ec4899',
+    });
+
+    // Twin Gothic Bell-Towers (Stories 4-6: y = -430..-796) + External Flying Buttresses!
+    const towerH = [104, 100, 96];
+    let rightTowerF5Y = -556;
+    for (const side of [-1, 1] as const) {
+      let ty = c3; // -430
+      for (let st = 0; st < towerH.length; st++) {
+        const h = towerH[st];
+        const ceilY = ty - h - slabH;
+        const scy = ty - h - slabH * 0.5;
+        if (side === 1 && st === 1) rightTowerF5Y = ty;
+        wallpaperRects.push({ x: side * 298, y: ceilY, w: 148, h: h + slabH });
+        const innerX = side * 224;
+        const outerX = side * 372;
+        const frontGlass = side === 1 && st >= 1;
+        blocks.push({ x: innerX, y: ty - h * 0.5, w: 24, h, material: 'brick', style: 'gothic_rib' });
+        blocks.push({
+          x: outerX,
+          y: ty - h * 0.5,
+          w: frontGlass ? 20 : 24,
+          h,
+          material: frontGlass ? 'glass' : 'brick',
+          style: frontGlass ? 'stained_glass' : 'gothic_rib',
+        });
+        blocks.push({
+          x: side * 298,
+          y: scy,
+          w: 182,
+          h: slabH,
+          material: st === towerH.length - 1 ? 'roof' : 'wood',
+          style: 'gothic_rib',
+        });
+        if (st === 0) {
+          blocks.push({ x: side * 298, y: ty - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+        } else if (st === 2) {
+          blocks.push({ x: side * 298, y: ty - 28, w: 38, h: 56, material: 'prop', propKind: 'bell' });
+        }
+        ty = ceilY;
+      }
+      // Gothic Bell-Tower Lancet Spire Crown
+      ornaments.push({
+        kind: 'bell_belfry',
+        x: side * 298,
+        y: ty,
+        supportX: side * 298,
+        supportY: ty + slabH * 0.5,
+        supportHalfW: 68,
+        supportHalfH: 14,
+        width: 164,
+        height: 128,
+        accent: '#334155',
+        secondaryAccent: '#facc15',
+      });
+      // Sweeping External Gothic Flying Buttresses connecting towers & central sanctuary!
+      ornaments.push({
+        kind: 'flying_buttress',
+        x: side * 172,
+        y: c3,
+        supportX: side * 224,
+        supportY: c3 - 52,
+        supportHalfW: 32,
+        supportHalfH: 36,
+        width: side * 96,
+        height: 112,
+        accent: '#64748b',
+        secondaryAccent: '#cbd5e1',
+      });
+      // Outer Buttress Pier flanking Story 1-3 walls
+      ornaments.push({
+        kind: 'flying_buttress',
+        x: side * 428,
+        y: c1,
+        supportX: side * 398,
+        supportY: c1 - 58,
+        supportHalfW: 28,
+        supportHalfH: 40,
+        width: -side * 58,
+        height: 126,
+        accent: '#64748b',
+        secondaryAccent: '#cbd5e1',
+      });
+    }
+
+    // Central Vaulted Crossing Tower (Stories 4-5: y = -430..-674) + Soaring Gothic Flèche Spire!
+    let cy = c3;
+    const crossF4Y = cy;
+    const crossH = [104, 96];
+    const crossHW = [114, 98];
+    let crossF5Y = cy - 126;
+    for (let ct = 0; ct < crossH.length; ct++) {
+      const h = crossH[ct];
+      const hw = crossHW[ct];
+      const ceilY = cy - h - slabH;
+      const scy = cy - h - slabH * 0.5;
+      if (ct === 1) crossF5Y = cy;
+      wallpaperRects.push({ x: 0, y: ceilY, w: hw * 2, h: h + slabH });
+      blocks.push({ x: -hw, y: cy - h * 0.5, w: 24, h, material: 'brick', style: 'gothic_rib' });
+      blocks.push({
+        x: hw,
+        y: cy - h * 0.5,
+        w: ct === 1 ? 20 : 24,
+        h,
+        material: ct === 1 ? 'glass' : 'brick',
+        style: ct === 1 ? 'stained_glass' : 'gothic_rib',
+      });
+      blocks.push({
+        x: 0,
+        y: scy,
+        w: hw * 2 + 34,
+        h: slabH,
+        material: ct === 1 ? 'roof' : 'wood',
+        style: 'gothic_rib',
+      });
+      if (ct === 0) {
+        blocks.push({ x: 0, y: crossF4Y - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+      }
+      cy = ceilY;
+    }
+    ornaments.push({
+      kind: 'bell_belfry',
+      x: 0,
+      y: cy,
+      supportX: 0,
+      supportY: cy + slabH * 0.5,
+      supportHalfW: 72,
+      supportHalfH: 14,
+      width: 192,
+      height: 162,
+      accent: '#1e293b',
+      secondaryAccent: '#fde047',
+    });
+
+    return {
+      id: 'grand_cathedral' as const,
+      name: 'Notre-Sky Cathedral',
+      tagline: 'Gothic cathedral with twin bell-towers, flying buttresses, giant rose window & fireworks vault',
+      stories: '6-Tier Cathedral',
+      foundationWidth: 868,
+      footprintWidth: 910,
+      footprintHeight: 960,
+      wallpaperTint: 'rgba(226, 232, 240, 0.46)',
+      wallpaperPattern: 'brick_interior' as const,
+      wallpaperRects,
+      blocks,
+      ornaments,
+      neighborSpots: [
+        { x: 342, y: f1 - 24 },
+        { x: 313, y: f3 - 24 },
+        { x: 203, y: f2 - 24 },
+        { x: -203, y: f2 - 24 },
+        { x: 298, y: rightTowerF5Y - 24 },
+        { x: 0, y: crossF5Y - 24 },
+      ] as [
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+      ],
+    };
+  })(),
+
+  /**
+   * 2. BABYLON HANGING GARDENS — Monumental 6-tier marble colonnade ziggurat overflowing
+   * with animated cascading waterfalls, emerald botanical canopies, arcane crystals & gilded lotus dome!
+   */
+  hanging_gardens: (() => {
+    const blocks: BlockBlueprint[] = [];
+    const wallpaperRects: WallpaperRect[] = [];
+    const ornaments: ProceduralOrnament[] = [];
+    const slabH = 22;
+    let curY = 0;
+
+    // Tier 1 (y: 0..-142, cols: -432..+432)
+    const f1 = curY;
+    const h1 = 120;
+    const c1 = f1 - h1 - slabH;
+    const sc1 = f1 - h1 - slabH * 0.5;
+    wallpaperRects.push({ x: 0, y: c1, w: 864, h: h1 + slabH });
+    for (const cx of [-432, -288, -144, 0, 144, 288, 432]) {
+      const isFront = cx === 432;
+      blocks.push({
+        x: cx,
+        y: f1 - h1 * 0.5,
+        w: isFront ? 20 : 24,
+        h: h1,
+        material: isFront ? 'glass' : 'brick',
+        style: isFront ? 'standard' : 'marble_colonnade',
+      });
+    }
+    blocks.push({ x: -300, y: sc1, w: 308, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: 0, y: sc1, w: 284, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: 300, y: sc1, w: 308, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: -360, y: f1 - 26, w: 36, h: 52, material: 'prop', propKind: 'steam_boiler' });
+    blocks.push({ x: -216, y: f1 - 26, w: 28, h: 52, material: 'prop', propKind: 'plant' });
+    blocks.push({ x: -72, y: f1 - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+    blocks.push({ x: 72, y: f1 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+    blocks.push({ x: 216, y: f1 - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
+    ornaments.push({
+      kind: 'arch_portico',
+      x: 0,
+      y: f1,
+      supportX: 0,
+      supportY: sc1,
+      supportHalfW: 110,
+      supportHalfH: 14,
+      width: 264,
+      height: h1,
+      accent: '#eab308',
+      secondaryAccent: '#fef9c3',
+    });
+    // Cascading waterfalls & lush botanical railings from Tier 1 terraces
+    for (const side of [-1, 1] as const) {
+      ornaments.push({
+        kind: 'balcony_railing',
+        x: side * 408,
+        y: c1,
+        supportX: side * 408,
+        supportY: sc1,
+        supportHalfW: 36,
+        supportHalfH: 12,
+        width: 82,
+        height: 24,
+        accent: '#eab308',
+      });
+      ornaments.push({
+        kind: 'hanging_waterfall',
+        x: side * 432,
+        y: c1,
+        supportX: side * 408,
+        supportY: sc1,
+        supportHalfW: 40,
+        supportHalfH: 12,
+        width: 22,
+        height: 144,
+      });
+    }
+    curY = c1;
+
+    // Tier 2 (y: -142..-278, cols: -348..+348)
+    const f2 = curY;
+    const h2 = 114;
+    const c2 = f2 - h2 - slabH;
+    const sc2 = f2 - h2 - slabH * 0.5;
+    wallpaperRects.push({ x: 0, y: c2, w: 696, h: h2 + slabH });
+    for (const cx of [-348, -232, -116, 0, 116, 232, 348]) {
+      const isFront = cx === 348;
+      blocks.push({
+        x: cx,
+        y: f2 - h2 * 0.5,
+        w: isFront ? 20 : 24,
+        h: h2,
+        material: isFront ? 'glass' : 'brick',
+        style: isFront ? 'standard' : 'marble_colonnade',
+      });
+    }
+    blocks.push({ x: -244, y: sc2, w: 252, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: 0, y: sc2, w: 228, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: 244, y: sc2, w: 252, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: -290, y: f2 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+    blocks.push({ x: -58, y: f2 - 26, w: 30, h: 52, material: 'prop', propKind: 'crystal' });
+    blocks.push({ x: 58, y: f2 - 26, w: 28, h: 52, material: 'prop', propKind: 'plant' });
+    for (const side of [-1, 1] as const) {
+      ornaments.push({
+        kind: 'balcony_railing',
+        x: side * 326,
+        y: c2,
+        supportX: side * 326,
+        supportY: sc2,
+        supportHalfW: 36,
+        supportHalfH: 12,
+        width: 82,
+        height: 24,
+        accent: '#eab308',
+      });
+      ornaments.push({
+        kind: 'hanging_waterfall',
+        x: side * 352,
+        y: c2,
+        supportX: side * 326,
+        supportY: sc2,
+        supportHalfW: 36,
+        supportHalfH: 12,
+        width: 20,
+        height: 138,
+      });
+    }
+    curY = c2;
+
+    // Tier 3 (y: -278..-408, cols: -268..+268)
+    const f3 = curY;
+    const h3 = 108;
+    const c3 = f3 - h3 - slabH;
+    const sc3 = f3 - h3 - slabH * 0.5;
+    wallpaperRects.push({ x: 0, y: c3, w: 536, h: h3 + slabH });
+    for (const cx of [-268, -134, 0, 134, 268]) {
+      const isFront = cx === 268;
+      blocks.push({
+        x: cx,
+        y: f3 - h3 * 0.5,
+        w: isFront ? 20 : 24,
+        h: h3,
+        material: isFront ? 'glass' : 'brick',
+        style: isFront ? 'stained_glass' : 'marble_colonnade',
+      });
+    }
+    blocks.push({ x: -146, y: sc3, w: 288, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: 146, y: sc3, w: 288, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: -201, y: f3 - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
+    blocks.push({ x: -67, y: f3 - 28, w: 38, h: 56, material: 'prop', propKind: 'bell' });
+    blocks.push({ x: 67, y: f3 - 26, w: 28, h: 52, material: 'prop', propKind: 'plant' });
+    for (const side of [-1, 1] as const) {
+      ornaments.push({
+        kind: 'foliage',
+        x: side * 268,
+        y: c3 - 10,
+        supportX: side * 244,
+        supportY: sc3,
+        supportHalfW: 36,
+        supportHalfH: 12,
+        radius: 56,
+      });
+      ornaments.push({
+        kind: 'hanging_waterfall',
+        x: side * 276,
+        y: c3,
+        supportX: side * 244,
+        supportY: sc3,
+        supportHalfW: 36,
+        supportHalfH: 12,
+        width: 18,
+        height: 132,
+      });
+    }
+    curY = c3;
+
+    // Tier 4 (y: -408..-532, cols: -204, -68, 68, 204)
+    const f4 = curY;
+    const h4 = 102;
+    const c4 = f4 - h4 - slabH;
+    const sc4 = f4 - h4 - slabH * 0.5;
+    wallpaperRects.push({ x: 0, y: c4, w: 408, h: h4 + slabH });
+    for (const cx of [-204, -68, 68, 204]) {
+      const isFront = cx === 204;
+      blocks.push({
+        x: cx,
+        y: f4 - h4 * 0.5,
+        w: isFront ? 20 : 24,
+        h: h4,
+        material: isFront ? 'glass' : 'wood',
+        style: isFront ? 'standard' : 'marble_colonnade',
+      });
+    }
+    blocks.push({ x: 0, y: sc4, w: 448, h: slabH, material: 'wood', style: 'canopy' });
+    blocks.push({ x: -136, y: f4 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+    blocks.push({ x: 0, y: f4 - 26, w: 30, h: 52, material: 'prop', propKind: 'crystal' });
+    curY = c4;
+
+    // Tier 5 (y: -532..-652, cols: -140, 0, 140)
+    const f5 = curY;
+    const h5 = 98;
+    const c5 = f5 - h5 - slabH;
+    const sc5 = f5 - h5 - slabH * 0.5;
+    wallpaperRects.push({ x: 0, y: c5, w: 280, h: h5 + slabH });
+    for (const cx of [-140, 0, 140]) {
+      const isFront = cx === 140;
+      blocks.push({
+        x: cx,
+        y: f5 - h5 * 0.5,
+        w: isFront ? 20 : 24,
+        h: h5,
+        material: isFront ? 'glass' : 'brick',
+        style: isFront ? 'stained_glass' : 'marble_colonnade',
+      });
+    }
+    blocks.push({ x: 0, y: sc5, w: 316, h: slabH, material: 'wood', style: 'marble_colonnade' });
+    blocks.push({ x: -70, y: f5 - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+    blocks.push({ x: 70, y: f5 - 26, w: 42, h: 52, material: 'prop', propKind: 'telescope' });
+    curY = c5;
+
+    // Tier 6 — Summit Lotus Pavilion (y: -652..-766)
+    const f6 = curY;
+    const h6 = 92;
+    const c6 = f6 - h6 - slabH;
+    const sc6 = f6 - h6 - slabH * 0.5;
+    wallpaperRects.push({ x: 0, y: c6, w: 184, h: h6 + slabH });
+    blocks.push({ x: -92, y: f6 - h6 * 0.5, w: 24, h: h6, material: 'brick', style: 'marble_colonnade' });
+    blocks.push({ x: 92, y: f6 - h6 * 0.5, w: 20, h: h6, material: 'glass', style: 'stained_glass' });
+    blocks.push({ x: 0, y: sc6, w: 224, h: slabH, material: 'roof', style: 'marble_colonnade' });
+    ornaments.push({
+      kind: 'onion_dome',
+      x: 0,
+      y: c6,
+      supportX: 0,
+      supportY: sc6,
+      supportHalfW: 84,
+      supportHalfH: 14,
+      width: 206,
+      height: 138,
+      accent: '#0d9488',
+      secondaryAccent: '#fde047',
+    });
+
+    return {
+      id: 'hanging_gardens' as const,
+      name: 'Babylon Hanging Gardens',
+      tagline: 'Terraced marble ziggurat with cascading waterfalls, hanging canopies, crystals & golden dome',
+      stories: '6-Tier Wonder',
+      foundationWidth: 912,
+      footprintWidth: 940,
+      footprintHeight: 940,
+      wallpaperTint: 'rgba(254, 249, 231, 0.5)',
+      wallpaperPattern: 'chevron' as const,
+      wallpaperRects,
+      blocks,
+      ornaments,
+      neighborSpots: [
+        { x: 360, y: f1 - 24 },
+        { x: 201, y: f3 - 24 },
+        { x: 290, y: f2 - 24 },
+        { x: -174, y: f2 - 24 },
+        { x: 136, y: f4 - 24 },
+        { x: 0, y: f6 - 24 },
+      ] as [
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+      ],
+    };
+  })(),
+
+  /**
+   * 3. GRAND BELLE-ÉPOQUE OPERA — Opulent Beaux-Arts marble & verdigris-copper opera palace
+   * with colonnaded portico, grand chandelier ballroom, twin mansard clock-turrets & gilded dome!
+   */
+  clockwork_opera: (() => {
+    const blocks: BlockBlueprint[] = [];
+    const wallpaperRects: WallpaperRect[] = [];
+    const ornaments: ProceduralOrnament[] = [];
+    const slabH = 22;
+
+    // Stories 1-3 (Grand 768px-wide Beaux-Arts Opera Palace)
+    const baseH = [124, 114, 108];
+    let curY = 0;
+    const floorYs: number[] = [];
+    for (let t = 0; t < baseH.length; t++) {
+      const h = baseH[t];
+      const fY = curY;
+      const cY = fY - h - slabH;
+      const scY = fY - h - slabH * 0.5;
+      floorYs.push(fY);
+      wallpaperRects.push({ x: 0, y: cY, w: 768, h: h + slabH });
+      // Story 3 omits center column x=0 to create a sweeping 256px Grand Ballroom!
+      const cols = t === 2 ? [-384, -256, -128, 128, 256, 384] : [-384, -256, -128, 0, 128, 256, 384];
+      for (const cx of cols) {
+        const isFront = cx === 384;
+        blocks.push({
+          x: cx,
+          y: fY - h * 0.5,
+          w: isFront ? 20 : 24,
+          h,
+          material: isFront ? 'glass' : t === 0 || Math.abs(cx) === 384 ? 'brick' : 'wood',
+          style: isFront ? 'stained_glass' : t === 0 ? 'marble_colonnade' : 'copper_mansard',
+        });
+      }
+      blocks.push({ x: -268, y: scY, w: 276, h: slabH, material: 'wood', style: 'copper_mansard' });
+      blocks.push({ x: 0, y: scY, w: 252, h: slabH, material: 'wood', style: 'copper_mansard' });
+      blocks.push({ x: 268, y: scY, w: 276, h: slabH, material: 'wood', style: 'copper_mansard' });
+
+      if (t === 0) {
+        blocks.push({ x: -320, y: fY - 26, w: 36, h: 52, material: 'prop', propKind: 'steam_boiler' });
+        blocks.push({ x: -64, y: fY - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+        blocks.push({ x: 64, y: fY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+        blocks.push({ x: 192, y: fY - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
+        ornaments.push({
+          kind: 'arch_portico',
+          x: 0,
+          y: fY,
+          supportX: 0,
+          supportY: scY,
+          supportHalfW: 100,
+          supportHalfH: 14,
+          width: 244,
+          height: h,
+          accent: '#0f766e',
+          secondaryAccent: '#fde047',
+        });
+      } else if (t === 1) {
+        blocks.push({ x: -320, y: fY - 20, w: 52, h: 40, material: 'prop', propKind: 'couch' });
+        blocks.push({ x: -64, y: fY - 28, w: 38, h: 56, material: 'prop', propKind: 'bell' });
+        blocks.push({ x: 64, y: fY - 28, w: 36, h: 56, material: 'prop', propKind: 'bookshelf' });
+      } else {
+        blocks.push({ x: -320, y: fY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+        blocks.push({ x: -192, y: fY - 26, w: 28, h: 52, material: 'prop', propKind: 'lantern' });
+        blocks.push({ x: 0, y: fY - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+        blocks.push({ x: 192, y: fY - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
+      }
+      curY = cY;
+    }
+
+    // Stories 4-5: Twin Corner Copper Mansard Turrets (x = ±296)
+    const f4Base = curY; // -412
+    for (const side of [-1, 1] as const) {
+      let ty = f4Base;
+      for (let st = 0; st < 2; st++) {
+        const h = st === 0 ? 102 : 96;
+        const cY = ty - h - slabH;
+        const scY = ty - h - slabH * 0.5;
+        wallpaperRects.push({ x: side * 296, y: cY, w: 144, h: h + slabH });
+        const frontGlass = side === 1 && st === 1;
+        blocks.push({ x: side * 224, y: ty - h * 0.5, w: 24, h, material: 'brick', style: 'copper_mansard' });
+        blocks.push({
+          x: side * 368,
+          y: ty - h * 0.5,
+          w: frontGlass ? 20 : 24,
+          h,
+          material: frontGlass ? 'glass' : 'brick',
+          style: frontGlass ? 'stained_glass' : 'copper_mansard',
+        });
+        blocks.push({
+          x: side * 296,
+          y: scY,
+          w: 178,
+          h: slabH,
+          material: st === 1 ? 'roof' : 'wood',
+          style: 'copper_mansard',
+        });
+        if (st === 0 && side === -1) {
+          blocks.push({ x: -296, y: ty - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
+        }
+        if (st === 1) {
+          blocks.push({ x: side * 296, y: ty - 26, w: 28, h: 52, material: 'prop', propKind: 'lantern' });
+        }
+        ty = cY;
+      }
+      ornaments.push({
+        kind: 'mansard_dormer',
+        x: side * 296,
+        y: ty,
+        supportX: side * 296,
+        supportY: ty + slabH * 0.5,
+        supportHalfW: 66,
+        supportHalfH: 14,
+        width: 174,
+        height: 92,
+        accent: '#0f766e',
+        secondaryAccent: '#fde047',
+      });
+      // Ornate Balcony Railings framing the upper opera terraces!
+      ornaments.push({
+        kind: 'balcony_railing',
+        x: side * 170,
+        y: f4Base,
+        supportX: side * 170,
+        supportY: f4Base + slabH * 0.5,
+        supportHalfW: 38,
+        supportHalfH: 12,
+        width: 72,
+        height: 24,
+        accent: '#facc15',
+      });
+    }
+
+    // Stories 4-6: Soaring Central Opera Rotunda & Apollo Copper Dome (y = -412..-770)
+    let ry = f4Base;
+    const rotH = [102, 96, 94];
+    const rotHW = [116, 106, 94];
+    let f6Y = ry;
+    for (let rt = 0; rt < rotH.length; rt++) {
+      const h = rotH[rt];
+      const hw = rotHW[rt];
+      const cY = ry - h - slabH;
+      const scY = ry - h - slabH * 0.5;
+      if (rt === 2) f6Y = ry;
+      wallpaperRects.push({ x: 0, y: cY, w: hw * 2, h: h + slabH });
+      blocks.push({ x: -hw, y: ry - h * 0.5, w: 24, h, material: 'brick', style: 'marble_colonnade' });
+      blocks.push({
+        x: hw,
+        y: ry - h * 0.5,
+        w: rt >= 1 ? 20 : 24,
+        h,
+        material: rt >= 1 ? 'glass' : 'brick',
+        style: rt >= 1 ? 'stained_glass' : 'marble_colonnade',
+      });
+      blocks.push({
+        x: 0,
+        y: scY,
+        w: hw * 2 + 34,
+        h: slabH,
+        material: rt === 2 ? 'roof' : 'wood',
+        style: 'copper_mansard',
+      });
+      if (rt === 0) {
+        blocks.push({ x: 0, y: ry - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
+      } else if (rt === 1) {
+        blocks.push({ x: 0, y: ry - 30, w: 60, h: 60, material: 'prop', propKind: 'clock' });
+      }
+      ry = cY;
+    }
+    ornaments.push({
+      kind: 'giant_clock',
+      x: 0,
+      y: ry,
+      supportX: 0,
+      supportY: ry + slabH * 0.5,
+      supportHalfW: 72,
+      supportHalfH: 14,
+      radius: 48,
+      accent: '#0f766e',
+      secondaryAccent: '#fde047',
+    });
+
+    return {
+      id: 'clockwork_opera' as const,
+      name: 'Grand Belle-Époque Opera',
+      tagline: 'Parisian marble & copper mansard opera palace with chandelier ballroom, clock crown & turrets',
+      stories: '6-Story Opera',
+      foundationWidth: 820,
+      footprintWidth: 850,
+      footprintHeight: 930,
+      wallpaperTint: 'rgba(255, 241, 242, 0.46)',
+      wallpaperPattern: 'stripes' as const,
+      wallpaperRects,
+      blocks,
+      ornaments,
+      neighborSpots: [
+        { x: 320, y: floorYs[0] - 24 },
+        { x: 320, y: floorYs[2] - 24 },
+        { x: 192, y: floorYs[1] - 24 },
+        { x: -192, y: floorYs[1] - 24 },
+        { x: 296, y: f4Base - 24 },
+        { x: 0, y: f6Y - 24 },
+      ] as [
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+      ],
+    };
+  })(),
+
   treehouse: {
     id: 'treehouse',
     name: 'Colossal World-Tree',
@@ -523,7 +1280,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       { x: 192, y: -606, w: 22, h: 104, material: 'glass', style: 'stained_glass' },
       { x: -125, y: -582, w: 36, h: 56, material: 'prop', propKind: 'bookshelf' },
       { x: 0, y: -582, w: 38, h: 56, material: 'prop', propKind: 'bell' },
-      { x: 125, y: -580, w: 28, h: 52, material: 'prop', propKind: 'lantern' },
+      { x: 125, y: -580, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' },
       // Story 5 upper keep slab (y: -658..-680)
       { x: 0, y: -669, w: 428, h: 22, material: 'wood', style: 'stone_arch' },
 
@@ -539,6 +1296,12 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       { x: 0, y: -812, w: 224, h: 24, material: 'roof' },
       { x: 0, y: -836, w: 132, h: 24, material: 'roof' },
       { x: 0, y: -880, w: 56, h: 64, material: 'roof' },
+    ],
+    ornaments: [
+      { kind: 'flying_buttress', x: -378, y: -146, supportX: -356, supportY: -205, supportHalfW: 24, supportHalfH: 38, width: 54, height: 118, accent: '#78716c', secondaryAccent: '#d6d3d1' },
+      { kind: 'flying_buttress', x: 378, y: -146, supportX: 356, supportY: -205, supportHalfW: 24, supportHalfH: 38, width: -54, height: 118, accent: '#78716c', secondaryAccent: '#d6d3d1' },
+      { kind: 'rose_window', x: 0, y: -608, supportX: 0, supportY: -669, supportHalfW: 72, supportHalfH: 12, radius: 34, accent: '#f59e0b', secondaryAccent: '#a855f7' },
+      { kind: 'arch_portico', x: 0, y: 0, supportX: 0, supportY: -135, supportHalfW: 80, supportHalfH: 14, width: 152, height: 122, accent: '#57534e', secondaryAccent: '#facc15' },
     ],
     neighborSpots: [
       { x: 294, y: -24 },
@@ -574,7 +1337,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       { x: 76, y: -62, w: 30, h: 124, material: 'brick' },
       { x: 222, y: -62, w: 24, h: 124, material: 'wood' },
       { x: 366, y: -62, w: 22, h: 124, material: 'glass' },
-      { x: -294, y: -20, w: 52, h: 40, material: 'prop', propKind: 'couch' },
+      { x: -294, y: -26, w: 36, h: 52, material: 'prop', propKind: 'steam_boiler' },
       { x: 0, y: -22, w: 40, h: 44, material: 'prop', propKind: 'tv' },
       { x: 149, y: -24, w: 34, h: 48, material: 'prop', propKind: 'tnt' },
       // Story 1 floor + cheerful striped café awning (y: -124..-146)
@@ -605,7 +1368,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       { x: -260, y: -310, w: 34, h: 48, material: 'prop', propKind: 'tnt' },
       { x: -128, y: -308, w: 40, h: 44, material: 'prop', propKind: 'tv' },
       { x: 0, y: -312, w: 24, h: 52, material: 'prop', propKind: 'lamp' },
-      { x: 128, y: -312, w: 28, h: 52, material: 'prop', propKind: 'plant' },
+      { x: 128, y: -313, w: 44, h: 54, material: 'prop', propKind: 'chandelier' },
       // Story 3 decks (y: -400..-422)
       { x: -176, y: -411, w: 340, h: 22, material: 'wood' },
       { x: 176, y: -411, w: 340, h: 22, material: 'wood' },
@@ -643,12 +1406,18 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       { x: -248, y: -706, w: 24, h: 52, material: 'brick' },
       { x: -216, y: -728, w: 24, h: 96, material: 'brick' },
       { x: 28, y: -728, w: 20, h: 96, material: 'glass' },
-      { x: 58, y: -706, w: 24, h: 52, material: 'prop', propKind: 'lantern' },
+      { x: 58, y: -705, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' },
       { x: -94, y: -788, w: 288, h: 24, material: 'roof' },
       { x: -94, y: -812, w: 192, h: 24, material: 'roof' },
       { x: -146, y: -852, w: 30, h: 56, material: 'brick', propKind: 'chimney' },
       { x: -94, y: -852, w: 38, h: 56, material: 'prop', propKind: 'bell' },
       { x: -42, y: -852, w: 30, h: 56, material: 'brick', propKind: 'chimney' },
+    ],
+    ornaments: [
+      { kind: 'arch_portico', x: 0, y: 0, supportX: 0, supportY: -135, supportHalfW: 80, supportHalfH: 14, width: 148, height: 120, accent: '#b45309', secondaryAccent: '#fef3c7' },
+      { kind: 'balcony_railing', x: -322, y: -422, supportX: -322, supportY: -411, supportHalfW: 36, supportHalfH: 12, width: 64, height: 22, accent: '#334155' },
+      { kind: 'balcony_railing', x: 102, y: -554, supportX: 102, supportY: -543, supportHalfW: 36, supportHalfH: 12, width: 72, height: 22, accent: '#334155' },
+      { kind: 'mansard_dormer', x: -94, y: -824, supportX: -94, supportY: -812, supportHalfW: 72, supportHalfH: 14, width: 184, height: 66, accent: '#991b1b', secondaryAccent: '#fde047' },
     ],
     neighborSpots: [
       { x: 294, y: -24 },
@@ -874,11 +1643,11 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
 
       // Interior props & TNT vaults across the 15 stories
       if (t === 1) blocks.push({ x: -74, y: floorY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
-      if (t === 3) blocks.push({ x: 70, y: floorY - 28, w: 36, h: 56, material: 'prop', propKind: 'arcade' });
+      if (t === 3) blocks.push({ x: 70, y: floorY - 28, w: 36, h: 56, material: 'prop', propKind: 'firework_stash' });
       if (t === 5) blocks.push({ x: 0, y: floorY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
       if (t === 7) blocks.push({ x: 0, y: floorY - 26, w: 42, h: 52, material: 'prop', propKind: 'telescope' });
       if (t === 9) blocks.push({ x: -90, y: floorY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
-      if (t === 11) blocks.push({ x: -76, y: floorY - 26, w: 28, h: 52, material: 'prop', propKind: 'lantern' });
+      if (t === 11) blocks.push({ x: -76, y: floorY - 26, w: 28, h: 52, material: 'prop', propKind: 'crystal' });
       if (t === 13) blocks.push({ x: -46, y: floorY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
 
       // Split wide lower decks (t <= 4) over central column x=0 for crisp structural joints
@@ -914,7 +1683,16 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
     }
 
     // Art-Deco stepped steel rooftop crown (top = cursorY - 24 = -1620)
-    blocks.push({ x: 0, y: cursorY - 12, w: 152, h: 24, material: 'roof', style: 'steel' });
+    blocks.push({ x: 0, y: cursorY - 12, w: 152, h: 24, material: 'roof', style: 'art_deco_gold' });
+    const titanOrnaments: ProceduralOrnament[] = [
+      { kind: 'arch_portico', x: 0, y: 0, supportX: 0, supportY: floorYs[1] + 10, supportHalfW: 110, supportHalfH: 14, width: 220, height: 102, accent: '#ca8a04', secondaryAccent: '#fef08a' },
+      { kind: 'deco_fin', x: -272, y: floorYs[5], supportX: -272, supportY: floorYs[5] + 10, supportHalfW: 38, supportHalfH: 12, width: 42, height: 74, accent: '#eab308', secondaryAccent: '#1e293b' },
+      { kind: 'deco_fin', x: 272, y: floorYs[5], supportX: 272, supportY: floorYs[5] + 10, supportHalfW: 38, supportHalfH: 12, width: 42, height: 74, accent: '#eab308', secondaryAccent: '#1e293b' },
+      { kind: 'deco_fin', x: -214, y: floorYs[9], supportX: -214, supportY: floorYs[9] + 10, supportHalfW: 34, supportHalfH: 12, width: 38, height: 68, accent: '#eab308', secondaryAccent: '#1e293b' },
+      { kind: 'deco_fin', x: 214, y: floorYs[9], supportX: 214, supportY: floorYs[9] + 10, supportHalfW: 34, supportHalfH: 12, width: 38, height: 68, accent: '#eab308', secondaryAccent: '#1e293b' },
+      { kind: 'deco_fin', x: -152, y: floorYs[12], supportX: -152, supportY: floorYs[12] + 10, supportHalfW: 30, supportHalfH: 12, width: 34, height: 62, accent: '#eab308', secondaryAccent: '#1e293b' },
+      { kind: 'deco_fin', x: 152, y: floorYs[12], supportX: 152, supportY: floorYs[12] + 10, supportHalfW: 30, supportHalfH: 12, width: 34, height: 62, accent: '#eab308', secondaryAccent: '#1e293b' },
+    ];
 
     return {
       id: 'titan_skyscraper' as const,
@@ -928,6 +1706,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       wallpaperPattern: 'grid_tile' as const,
       wallpaperRects,
       blocks,
+      ornaments: titanOrnaments,
       neighborSpots: [
         { x: 230, y: floorYs[0] - 24 },
         { x: 184, y: floorYs[5] - 24 },
@@ -1096,6 +1875,15 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       ky = ceilY;
     }
 
+    const palaceOrnaments: ProceduralOrnament[] = [
+      { kind: 'arch_portico', x: 0, y: 0, supportX: 0, supportY: floorYs[1] + 11, supportHalfW: 110, supportHalfH: 14, width: 256, height: 118, accent: '#eab308', secondaryAccent: '#fef08a' },
+      { kind: 'flying_buttress', x: -188, y: wingFloor4Y, supportX: -166, supportY: wingFloor4Y - 50, supportHalfW: 24, supportHalfH: 36, width: -62, height: 108, accent: '#78716c', secondaryAccent: '#fef08a' },
+      { kind: 'flying_buttress', x: 188, y: wingFloor4Y, supportX: 166, supportY: wingFloor4Y - 50, supportHalfW: 24, supportHalfH: 36, width: 62, height: 108, accent: '#78716c', secondaryAccent: '#fef08a' },
+      { kind: 'rose_window', x: 0, y: floorYs[7] - 46, supportX: 0, supportY: floorYs[8] + 11, supportHalfW: 84, supportHalfH: 14, radius: 34, accent: '#eab308', secondaryAccent: '#dc2626' },
+      { kind: 'balcony_railing', x: -296, y: wingFloor4Y - 234, supportX: -296, supportY: wingFloor4Y - 223, supportHalfW: 64, supportHalfH: 14, width: 108, height: 22, accent: '#eab308' },
+      { kind: 'balcony_railing', x: 296, y: wingFloor4Y - 234, supportX: 296, supportY: wingFloor4Y - 223, supportHalfW: 64, supportHalfH: 14, width: 108, height: 22, accent: '#eab308' },
+    ];
+
     return {
       id: 'grand_palace' as const,
       name: 'Grand 9-Story Estate',
@@ -1108,6 +1896,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       wallpaperPattern: 'chevron' as const,
       wallpaperRects,
       blocks,
+      ornaments: palaceOrnaments,
       neighborSpots: [
         { x: 346, y: floorYs[0] - 24 },
         { x: 290, y: wingFloor4Y - 98 - slabH - 24 },
@@ -1272,6 +2061,15 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       ky = ceilY;
     }
 
+    const colossalOrnaments: ProceduralOrnament[] = [
+      { kind: 'arch_portico', x: 0, y: 0, supportX: 0, supportY: floorYs[1] + 11, supportHalfW: 120, supportHalfH: 14, width: 280, height: 110, accent: '#64748b', secondaryAccent: '#facc15' },
+      { kind: 'flying_buttress', x: -396, y: curY, supportX: -488, supportY: curY - 48, supportHalfW: 36, supportHalfH: 36, width: -120, height: 104, accent: '#78716c', secondaryAccent: '#e2e8f0' },
+      { kind: 'flying_buttress', x: 396, y: curY, supportX: 488, supportY: curY - 48, supportHalfW: 36, supportHalfH: 36, width: 120, height: 104, accent: '#78716c', secondaryAccent: '#e2e8f0' },
+      { kind: 'rose_window', x: 0, y: floorYs[9] - 44, supportX: 0, supportY: floorYs[10] + 11, supportHalfW: 84, supportHalfH: 14, radius: 36, accent: '#f59e0b', secondaryAccent: '#38bdf8' },
+      { kind: 'balcony_railing', x: -568, y: outerTopY, supportX: -568, supportY: outerTopY + 11, supportHalfW: 54, supportHalfH: 14, width: 112, height: 22, accent: '#94a3b8' },
+      { kind: 'balcony_railing', x: 568, y: outerTopY, supportX: 568, supportY: outerTopY + 11, supportHalfW: 54, supportHalfH: 14, width: 112, height: 22, accent: '#94a3b8' },
+    ];
+
     return {
       id: 'colossal_citadel' as const,
       name: 'Colossal Fortress',
@@ -1284,6 +2082,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       wallpaperPattern: 'brick_interior' as const,
       wallpaperRects,
       blocks,
+      ornaments: colossalOrnaments,
       neighborSpots: [
         { x: 576, y: floorYs[0] - 24 },
         { x: 568, y: outerTopY + 90 + slabH - 24 },
@@ -1552,6 +2351,16 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       curY = ceilY;
     }
 
+    const megaOrnaments: ProceduralOrnament[] = [
+      { kind: 'arch_portico', x: 0, y: 0, supportX: 0, supportY: floorYs[1] + 10, supportHalfW: 120, supportHalfH: 14, width: 256, height: 100, accent: '#eab308', secondaryAccent: '#fef08a' },
+      { kind: 'deco_fin', x: -340, y: floorYs[4], supportX: -340, supportY: floorYs[4] + 10, supportHalfW: 48, supportHalfH: 12, width: 48, height: 86, accent: '#f59e0b', secondaryAccent: '#1e293b' },
+      { kind: 'deco_fin', x: 340, y: floorYs[4], supportX: 340, supportY: floorYs[4] + 10, supportHalfW: 48, supportHalfH: 12, width: 48, height: 86, accent: '#f59e0b', secondaryAccent: '#1e293b' },
+      { kind: 'deco_fin', x: -210, y: floorYs[9], supportX: -210, supportY: floorYs[9] + 10, supportHalfW: 40, supportHalfH: 12, width: 42, height: 78, accent: '#f59e0b', secondaryAccent: '#1e293b' },
+      { kind: 'deco_fin', x: 210, y: floorYs[9], supportX: 210, supportY: floorYs[9] + 10, supportHalfW: 40, supportHalfH: 12, width: 42, height: 78, accent: '#f59e0b', secondaryAccent: '#1e293b' },
+      { kind: 'balcony_railing', x: -340, y: floorYs[4], supportX: -340, supportY: floorYs[4] + 10, supportHalfW: 48, supportHalfH: 12, width: 112, height: 22, accent: '#facc15' },
+      { kind: 'balcony_railing', x: 340, y: floorYs[4], supportX: 340, supportY: floorYs[4] + 10, supportHalfW: 48, supportHalfH: 12, width: 112, height: 22, accent: '#facc15' },
+    ];
+
     return {
       id: 'mega_skyscraper' as const,
       name: '18-Story Apex Tower',
@@ -1564,6 +2373,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       wallpaperPattern: 'grid_tile' as const,
       wallpaperRects,
       blocks,
+      ornaments: megaOrnaments,
       neighborSpots: [
         { x: 330, y: floorYs[0] - 24 },
         { x: -330, y: floorYs[2] - 24 },
@@ -1584,6 +2394,9 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
 };
 
 export const HOUSE_MAP_ORDER: TemplateMapId[] = [
+  'grand_cathedral',
+  'hanging_gardens',
+  'clockwork_opera',
   'treehouse',
   'sky_platforms',
   'colossal_citadel',
@@ -1616,6 +2429,9 @@ export function getHouseMapSpec(
  * so it stays 100% motionless at rest and rolls/crushes through floors when support is destroyed!
  */
 export const TEMPLATE_BOULDER_PERCHES: Record<TemplateMapId, BlockBlueprint[]> = {
+  grand_cathedral: [{ x: -298, y: -826, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],
+  hanging_gardens: [{ x: -326, y: -308, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],
+  clockwork_opera: [{ x: -296, y: -684, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],
   treehouse: [{ x: -312, y: -344, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],
   sky_platforms: [{ x: -190, y: -1064, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],
   colossal_citadel: [{ x: -568, y: -640, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],

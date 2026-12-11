@@ -15,6 +15,9 @@ import {
   selectProceduralBiome,
 } from './proceduralWorld.ts';
 import type {
+  ActiveAnomalyState,
+  AnomalyKind,
+  ArenaGadgetState,
   BlockMaterial,
   HouseMapId,
   LandscapeFeatureId,
@@ -22,6 +25,8 @@ import type {
   MysteryBoxRewardKind,
   MysteryBoxState,
   NeighborState,
+  SkySurpriseState,
+  SurpriseRewardKind,
   TeamId,
   TemplateMapId,
   Vec2,
@@ -428,7 +433,8 @@ export function predictTrajectory(
   wind: number,
   steps = 26,
   stepDt = 1 / 60,
-  weapon: WeaponId = 'cow'
+  weapon: WeaponId = 'cow',
+  gravityMult = 1
 ): Vec2[] {
   const points: Vec2[] = [];
   let x = origin.x;
@@ -438,7 +444,7 @@ export function predictTrajectory(
   let vy = velocity.y * 60;
 
   const spec = WEAPONS[weapon];
-  const gScale = spec.gravityScale ?? 1;
+  const gScale = (spec.gravityScale ?? 1) * gravityMult;
   const wScale = spec.windScale ?? 1;
 
   // Matter.js gravity acceleration: GRAVITY_Y * 1000 px/s^2
@@ -458,6 +464,350 @@ export function predictTrajectory(
   }
 
   return points;
+}
+
+export const SURPRISE_REWARD_META: Record<
+  SurpriseRewardKind,
+  { label: string; banner: string; color: string; accent: string; wmdWeapon?: WeaponId }
+> = {
+  wmd_donkey: {
+    label: 'DONKEY',
+    banner: 'W.M.D. ARMED: CONCRETE DONKEY!',
+    color: '#94a3b8',
+    accent: '#e2e8f0',
+    wmdWeapon: 'donkey',
+  },
+  wmd_holy: {
+    label: 'HOLY',
+    banner: 'W.M.D. ARMED: HOLY HAND GRENADE!',
+    color: '#eab308',
+    accent: '#fef08a',
+    wmdWeapon: 'holy',
+  },
+  wmd_banana: {
+    label: 'BANANA',
+    banner: 'W.M.D. ARMED: BANANA BOMB!',
+    color: '#facc15',
+    accent: '#fef9c3',
+    wmdWeapon: 'banana',
+  },
+  wmd_firework: {
+    label: 'ROCKET',
+    banner: 'W.M.D. ARMED: TURBO FIREWORKS!',
+    color: '#ec4899',
+    accent: '#fbcfe8',
+    wmdWeapon: 'firework',
+  },
+  multishot_split: {
+    label: '3X SPLIT',
+    banner: 'SURPRISE: TRIPLE CLONE SPLIT!',
+    color: '#a855f7',
+    accent: '#e9d5ff',
+  },
+  meteor_shower: {
+    label: 'METEORS',
+    banner: 'SURPRISE: SKY METEOR BARRAGE!',
+    color: '#f97316',
+    accent: '#fed7aa',
+  },
+  shield_bubble: {
+    label: 'SHIELD',
+    banner: 'SURPRISE: FORCEFIELD SHIELD!',
+    color: '#06b6d4',
+    accent: '#cffafe',
+  },
+  quake_rumble: {
+    label: 'QUAKE',
+    banner: 'SURPRISE: FOUNDATION TREMOR!',
+    color: '#ef4444',
+    accent: '#fecaca',
+  },
+};
+
+export const ALL_SURPRISE_REWARDS: ReadonlyArray<SurpriseRewardKind> = [
+  'wmd_donkey',
+  'wmd_holy',
+  'wmd_banana',
+  'wmd_firework',
+  'multishot_split',
+  'meteor_shower',
+  'shield_bubble',
+  'quake_rumble',
+];
+
+export const ANOMALY_CATALOG: Record<AnomalyKind, { name: string; tagline: string; accentColor: string; turns: number }> = {
+  moon_gravity: {
+    name: 'Moon Gravity',
+    tagline: 'Dreamy 0.58x low-G arcs soar effortlessly over megatowers!',
+    accentColor: '#a855f7',
+    turns: 3,
+  },
+  portal_surge: {
+    name: 'Warp Portals',
+    tagline: 'Twin sky portals teleport shots across the street with speed boost!',
+    accentColor: '#06b6d4',
+    turns: 4,
+  },
+  bumper_frenzy: {
+    name: 'Pinball Sky',
+    tagline: 'Ricochet off glowing sky bumpers to supercharge your blast!',
+    accentColor: '#ec4899',
+    turns: 4,
+  },
+  jetstream_gust: {
+    name: 'Sky Jetstream',
+    tagline: 'Thread the glowing wind ribbon for supersonic turbo shots!',
+    accentColor: '#38bdf8',
+    turns: 4,
+  },
+};
+
+export function pickNeighborhoodAnomaly(
+  rng: () => number,
+  excludeKind?: AnomalyKind
+): ActiveAnomalyState {
+  const kinds: AnomalyKind[] = ['portal_surge', 'bumper_frenzy', 'jetstream_gust', 'moon_gravity'];
+  const pool = excludeKind ? kinds.filter((k) => k !== excludeKind) : kinds;
+  const kind = pool[Math.floor(rng() * pool.length) % pool.length];
+  const meta = ANOMALY_CATALOG[kind];
+  return {
+    kind,
+    name: meta.name,
+    tagline: meta.tagline,
+    turnsLeft: meta.turns,
+    accentColor: meta.accentColor,
+  };
+}
+
+/**
+ * Generates interactive mid-valley Arena Gadgets (linked Warp Portals, Pinball Bumpers, or Sky Jetstream)
+ * safely cleared above any center-valley landscape landmark and separated cleanly from Mystery Boxes.
+ */
+export function generateArenaGadgets(
+  rng: () => number,
+  minClearY = 0,
+  existingPoints: ReadonlyArray<{ x: number; y: number }> = [],
+  modeOverride?: 'portal_surge' | 'bumper_frenzy' | 'jetstream_gust'
+): ArenaGadgetState[] {
+  const midX = WORLD_WIDTH / 2;
+  const floorCeilingY = Math.min(GROUND_Y - 190, GROUND_Y + minClearY - 82);
+  const mode =
+    modeOverride ??
+    (['portal_surge', 'bumper_frenzy', 'jetstream_gust'] as const)[Math.floor(rng() * 3) % 3];
+
+  const nudgeAwayFromPoints = (x: number, y: number, minGap = 94): number => {
+    let curY = y;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let clash = false;
+      for (const pt of existingPoints) {
+        if (Math.hypot(pt.x - x, pt.y - curY) < minGap) {
+          clash = true;
+          break;
+        }
+      }
+      if (!clash) break;
+      curY = Math.max(GROUND_Y - 940, curY - 72);
+    }
+    return Math.round(Math.min(floorCeilingY, curY));
+  };
+
+  if (mode === 'portal_surge') {
+    const spreadX = 185 + Math.round(rng() * 55);
+    const lowY = nudgeAwayFromPoints(midX - spreadX, Math.min(floorCeilingY - 40, GROUND_Y - 620), 100);
+    const highY = nudgeAwayFromPoints(midX + spreadX, GROUND_Y - 860 - Math.round(rng() * 60), 100);
+    const flip = rng() < 0.5 ? 1 : -1;
+    return [
+      {
+        id: 'gadget_portal_a',
+        kind: 'portal',
+        x: Math.round(midX - spreadX * flip),
+        y: lowY,
+        radius: 40,
+        pairId: 'gadget_portal_b',
+        color: '#f97316',
+        secondaryColor: '#fde047',
+        pulseTimer: 0,
+      },
+      {
+        id: 'gadget_portal_b',
+        kind: 'portal',
+        x: Math.round(midX + spreadX * flip),
+        y: highY,
+        radius: 40,
+        pairId: 'gadget_portal_a',
+        color: '#06b6d4',
+        secondaryColor: '#bae6fd',
+        pulseTimer: 0,
+      },
+    ];
+  }
+
+  if (mode === 'bumper_frenzy') {
+    const span = 225 + Math.round(rng() * 45);
+    const ySide = nudgeAwayFromPoints(midX - span, Math.min(floorCeilingY - 40, GROUND_Y - 640), 96);
+    const yTop = nudgeAwayFromPoints(midX, GROUND_Y - 870 - Math.round(rng() * 55), 96);
+    return [
+      {
+        id: 'gadget_bumper_left',
+        kind: 'bumper',
+        x: Math.round(midX - span),
+        y: ySide,
+        radius: 34,
+        color: '#ec4899',
+        secondaryColor: '#fef08a',
+        pulseTimer: 0,
+      },
+      {
+        id: 'gadget_bumper_top',
+        kind: 'bumper',
+        x: midX,
+        y: yTop,
+        radius: 38,
+        color: '#a855f7',
+        secondaryColor: '#38bdf8',
+        pulseTimer: 0,
+      },
+      {
+        id: 'gadget_bumper_right',
+        kind: 'bumper',
+        x: Math.round(midX + span),
+        y: ySide,
+        radius: 34,
+        color: '#ec4899',
+        secondaryColor: '#fef08a',
+        pulseTimer: 0,
+      },
+    ];
+  }
+
+  // jetstream_gust: sweeping mid-upper aerodynamic speed corridor
+  const jetY = nudgeAwayFromPoints(midX, Math.min(floorCeilingY - 95, GROUND_Y - 650 - Math.round(rng() * 75)), 110);
+  return [
+    {
+      id: 'gadget_jetstream_main',
+      kind: 'jetstream',
+      x: midX,
+      y: jetY,
+      radius: 56,
+      width: 470,
+      height: 82,
+      angle: 0,
+      color: '#38bdf8',
+      secondaryColor: '#e0f2fe',
+      pulseTimer: 0,
+    },
+  ];
+}
+
+/**
+ * Computes projectile exit position & velocity when warping through a linked sky portal pair.
+ */
+export function computePortalExit(
+  inVel: Vec2,
+  exitPortal: { x: number; y: number; radius: number }
+): { x: number; y: number; vx: number; vy: number } {
+  const speed = Math.hypot(inVel.x, inVel.y);
+  const boostedSpeed = Math.max(15.5, Math.min(31, speed * 1.14));
+  const dirX = Math.abs(inVel.x) > 0.4 ? Math.sign(inVel.x) : 1;
+  const baseAngle = speed > 0.5 ? Math.atan2(inVel.y, inVel.x) : dirX > 0 ? -0.35 : Math.PI + 0.35;
+  // Slightly elevate downward entries so exiting low portals still arcs cleanly toward the rival house
+  const vx = Math.cos(baseAngle) * boostedSpeed;
+  const vy = Math.min(boostedSpeed * 0.48, Math.sin(baseAngle) * boostedSpeed - 1.6);
+  const outNorm = Math.max(0.01, Math.hypot(vx, vy));
+  const clearance = exitPortal.radius + 18;
+  return {
+    x: exitPortal.x + (vx / outNorm) * clearance,
+    y: exitPortal.y + (vy / outNorm) * clearance,
+    vx,
+    vy,
+  };
+}
+
+/**
+ * Computes elastic pinball ricochet velocity off a glowing sky bumper.
+ * Banks head-on front hits steeply up-and-forward (sky-ramp bank shot) so shots arc thrillingly over rival roofs
+ * instead of boomeranging back into the shooter's own house!
+ */
+export function computeBumperBounce(
+  projPos: Vec2,
+  projVel: Vec2,
+  bumperPos: Vec2
+): { vx: number; vy: number; nx: number; ny: number } {
+  const dx = projPos.x - bumperPos.x;
+  const dy = projPos.y - bumperPos.y;
+  const dist = Math.max(0.01, Math.hypot(dx, dy));
+  const nx = dx / dist;
+  const ny = dy / dist;
+  const dot = projVel.x * nx + projVel.y * ny;
+  let rx = projVel.x - 2 * dot * nx;
+  let ry = projVel.y - 2 * dot * ny;
+  const speed = Math.hypot(rx, ry);
+  const targetSpeed = Math.max(16.5, Math.min(29, speed * 1.16));
+  if (speed > 0.05) {
+    rx = (rx / speed) * targetSpeed;
+    ry = (ry / speed) * targetSpeed;
+  } else {
+    rx = nx * targetSpeed;
+    ry = ny * targetSpeed;
+  }
+
+  // Keep cross-valley shots banking forward across the street (up-and-over or diving down) rather than self-boomeranging!
+  if (Math.abs(projVel.x) > 2.5 && Math.sign(rx) !== Math.sign(projVel.x)) {
+    const forwardDir = Math.sign(projVel.x);
+    rx = forwardDir * targetSpeed * 0.78;
+    ry = (ny > 0.28 ? 0.56 : -0.62) * targetSpeed;
+  }
+
+  return { vx: rx, vy: ry, nx, ny };
+}
+
+/**
+ * Builds a drifting Hot-Air Mystery Balloon or Parachute Airdrop carrying a wild surprise reward.
+ */
+export function createSkySurprise(
+  rng: () => number,
+  id: string,
+  kind: 'balloon' | 'parachute',
+  minClearY = 0
+): SkySurpriseState {
+  const reward = ALL_SURPRISE_REWARDS[Math.floor(rng() * ALL_SURPRISE_REWARDS.length) % ALL_SURPRISE_REWARDS.length];
+  const meta = SURPRISE_REWARD_META[reward];
+  const fromLeft = rng() < 0.5;
+  const midX = WORLD_WIDTH / 2;
+  if (kind === 'balloon') {
+    const startX = fromLeft ? midX - 340 : midX + 340;
+    const minY = Math.min(GROUND_Y - 760, GROUND_Y + minClearY - 260);
+    const y = Math.round(minY - rng() * 140);
+    return {
+      id,
+      kind: 'balloon',
+      x: startX,
+      y,
+      vx: fromLeft ? 48 : -48,
+      vy: 0,
+      radius: 36,
+      reward,
+      color: meta.color,
+      accentColor: meta.accent,
+      label: meta.label,
+    };
+  }
+  // Parachute airdrop descending lazily into the valley airspace
+  const x = Math.round(midX + (rng() * 2 - 1) * 290);
+  const y = Math.round(GROUND_Y - 880 - rng() * 120);
+  return {
+    id,
+    kind: 'parachute',
+    x,
+    y,
+    vx: 0,
+    vy: 28,
+    radius: 28,
+    reward,
+    color: meta.color,
+    accentColor: meta.accent,
+    label: meta.label,
+  };
 }
 
 /**
@@ -1001,7 +1351,8 @@ export function computeAiPull(
   targetPos: Vec2,
   wind: number,
   weapon: WeaponId,
-  jitterSeed = 0.5
+  jitterSeed = 0.5,
+  gravityMult = 1
 ): Vec2 {
   const dx = targetPos.x - shooterPos.x;
   const dy = targetPos.y - shooterPos.y;
@@ -1009,7 +1360,7 @@ export function computeAiPull(
   const dir = dx >= 0 ? 1 : -1;
 
   const spec = WEAPONS[weapon];
-  const gScale = spec.gravityScale ?? 1;
+  const gScale = (spec.gravityScale ?? 1) * gravityMult;
   const wScale = spec.windScale ?? 1;
 
   // Choose flight time matched to flat Sniper, low-drop Babzooka, or high-arcing artillery over 18-story towers & 4,400px valleys

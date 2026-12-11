@@ -39,6 +39,18 @@ export interface CalloutSlot {
   maxLife: number;
 }
 
+export interface BoltSlot {
+  active: boolean;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  seed: number;
+}
+
 /**
  * Zero-GC pre-allocated visual FX pool for smooth 120fps rendering.
  */
@@ -46,13 +58,15 @@ export class ParticlePool {
   public readonly particles: ParticleSlot[];
   public readonly rings: RingSlot[];
   public readonly callouts: CalloutSlot[];
+  public readonly bolts: BoltSlot[];
   private pCursor = 0;
   private rCursor = 0;
   private cCursor = 0;
+  private bCursor = 0;
   private trailAccum = 0;
   private trailTick = 0;
 
-  constructor(maxParticles = 640, maxRings = 24, maxCallouts = 28) {
+  constructor(maxParticles = 640, maxRings = 28, maxCallouts = 30, maxBolts = 16) {
     this.particles = Array.from({ length: maxParticles }, () => ({
       active: false,
       x: 0,
@@ -90,12 +104,25 @@ export class ParticlePool {
       life: 0,
       maxLife: 1.0,
     }));
+
+    this.bolts = Array.from({ length: maxBolts }, () => ({
+      active: false,
+      x1: 0,
+      y1: 0,
+      x2: 0,
+      y2: 0,
+      color: '#38bdf8',
+      life: 0,
+      maxLife: 0.35,
+      seed: 1,
+    }));
   }
 
   public clear(): void {
     for (const p of this.particles) p.active = false;
     for (const r of this.rings) r.active = false;
     for (const c of this.callouts) c.active = false;
+    for (const b of this.bolts) b.active = false;
     this.trailAccum = 0;
   }
 
@@ -151,6 +178,27 @@ export class ParticlePool {
     slot.color = color;
     slot.life = maxLife;
     slot.maxLife = maxLife;
+  }
+
+  public spawnBolt(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    color: string,
+    maxLife = 0.32
+  ): void {
+    const slot = this.bolts[this.bCursor];
+    this.bCursor = (this.bCursor + 1) % this.bolts.length;
+    slot.active = true;
+    slot.x1 = x1;
+    slot.y1 = y1;
+    slot.x2 = x2;
+    slot.y2 = y2;
+    slot.color = color;
+    slot.life = maxLife;
+    slot.maxLife = maxLife;
+    slot.seed = Math.random() * 1000;
   }
 
   public emitFromEvent(evt: SimEvent): void {
@@ -654,6 +702,240 @@ export class ParticlePool {
         }
         break;
       }
+      case 'portal_warp': {
+        const col = evt.color ?? '#06b6d4';
+        this.spawnRing(evt.x, evt.y, 92, 0.34, '#f97316');
+        const tx = evt.targetX ?? evt.x;
+        const ty = evt.targetY ?? evt.y;
+        this.spawnRing(tx, ty, 108, 0.38, col);
+        if (evt.targetX !== undefined && evt.targetY !== undefined) {
+          this.spawnBolt(evt.x, evt.y, tx, ty, col, 0.34);
+        }
+        for (let i = 0; i < 20; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 90 + Math.random() * 220;
+          const isExit = i >= 10;
+          this.spawnParticle(
+            isExit ? tx : evt.x,
+            isExit ? ty : evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            4.5 + Math.random() * 4,
+            0.42 + Math.random() * 0.22,
+            isExit ? col : '#fde047',
+            'spark',
+            40
+          );
+        }
+        break;
+      }
+      case 'bumper_bounce': {
+        const col = evt.color ?? '#ec4899';
+        this.spawnRing(evt.x, evt.y, 114, 0.32, col);
+        this.spawnRing(evt.x, evt.y, 76, 0.22, '#fef08a');
+        for (let i = 0; i < 18; i++) {
+          const a = (i / 18) * Math.PI * 2;
+          const sp = 140 + Math.random() * 210;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            5 + Math.random() * 4,
+            0.38 + Math.random() * 0.2,
+            i % 2 === 0 ? col : '#fef08a',
+            'spark',
+            180
+          );
+        }
+        break;
+      }
+      case 'jetstream_boost': {
+        const baseA = Math.atan2(evt.vy ?? 0, evt.vx ?? 1);
+        this.spawnRing(evt.x, evt.y, 68, 0.22, '#38bdf8');
+        for (let i = 0; i < 14; i++) {
+          const a = baseA + Math.PI + (Math.random() - 0.5) * 0.7;
+          const sp = 160 + Math.random() * 220;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            4.5 + Math.random() * 3.5,
+            0.3 + Math.random() * 0.16,
+            i % 2 === 0 ? '#bae6fd' : '#38bdf8',
+            'spark',
+            0
+          );
+        }
+        break;
+      }
+      case 'balloon_pop':
+      case 'firework_stash_burst': {
+        const palette = ['#ec4899', '#facc15', '#38bdf8', '#22c55e', '#f97316', '#a855f7'];
+        this.spawnRing(evt.x, evt.y, 126, 0.38, evt.color ?? '#facc15');
+        for (let i = 0; i < 28; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 110 + Math.random() * 260;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 95,
+            5 + Math.random() * 5,
+            0.6 + Math.random() * 0.4,
+            palette[i % palette.length],
+            i % 2 === 0 ? 'shard' : 'spark',
+            290
+          );
+        }
+        break;
+      }
+      case 'wmd_unlock':
+      case 'anomaly_start': {
+        const col = evt.color ?? '#facc15';
+        this.spawnRing(evt.x, evt.y, 165, 0.52, col);
+        this.spawnRing(evt.x, evt.y, 108, 0.36, '#ffffff');
+        for (let i = 0; i < 24; i++) {
+          const a = (i / 24) * Math.PI * 2;
+          const sp = 95 + Math.random() * 220;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 60,
+            5.5 + Math.random() * 4,
+            0.65 + Math.random() * 0.3,
+            i % 2 === 0 ? col : '#fef08a',
+            'spark',
+            60
+          );
+        }
+        break;
+      }
+      case 'shield_grant':
+      case 'shield_block': {
+        this.spawnRing(evt.x, evt.y, evt.type === 'shield_grant' ? 88 : 66, 0.32, '#38bdf8');
+        for (let i = 0; i < 16; i++) {
+          const a = (i / 16) * Math.PI * 2;
+          const sp = 65 + Math.random() * 145;
+          this.spawnParticle(
+            evt.x + Math.cos(a) * 14,
+            evt.y + Math.sin(a) * 14,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 30,
+            4.5 + Math.random() * 3,
+            0.42 + Math.random() * 0.22,
+            i % 2 === 0 ? '#7dd3fc' : '#ffffff',
+            'spark',
+            30
+          );
+        }
+        break;
+      }
+      case 'bell_gong': {
+        const r = evt.radius ?? 205;
+        this.spawnRing(evt.x, evt.y, r * 1.1, 0.58, '#facc15');
+        this.spawnRing(evt.x, evt.y, r * 0.72, 0.4, '#fef08a');
+        for (let i = 0; i < 20; i++) {
+          const a = (i / 20) * Math.PI * 2;
+          const sp = 120 + Math.random() * 180;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            4.5 + Math.random() * 3.5,
+            0.48 + Math.random() * 0.24,
+            i % 2 === 0 ? '#fde047' : '#ffffff',
+            'spark',
+            120
+          );
+        }
+        break;
+      }
+      case 'crystal_zap': {
+        this.spawnRing(evt.x, evt.y, 74, 0.28, '#38bdf8');
+        if (evt.targetX !== undefined && evt.targetY !== undefined) {
+          this.spawnBolt(evt.x, evt.y, evt.targetX, evt.targetY, '#38bdf8', 0.36);
+          this.spawnRing(evt.targetX, evt.targetY, 54, 0.24, '#bae6fd');
+        }
+        for (let i = 0; i < 16; i++) {
+          const useTarget = i >= 8 && evt.targetX !== undefined && evt.targetY !== undefined;
+          const ox = useTarget ? evt.targetX! : evt.x;
+          const oy = useTarget ? evt.targetY! : evt.y;
+          const a = Math.random() * Math.PI * 2;
+          const sp = 95 + Math.random() * 210;
+          this.spawnParticle(
+            ox,
+            oy,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            4.5 + Math.random() * 3,
+            0.34 + Math.random() * 0.18,
+            i % 2 === 0 ? '#38bdf8' : '#ffffff',
+            'spark',
+            180
+          );
+        }
+        break;
+      }
+      case 'boiler_launch': {
+        this.spawnRing(evt.x, evt.y, 72, 0.3, '#e2e8f0');
+        for (let i = 0; i < 18; i++) {
+          const isSmoke = i < 12;
+          this.spawnParticle(
+            evt.x + (Math.random() - 0.5) * 20,
+            evt.y + 8,
+            (Math.random() - 0.5) * 140,
+            isSmoke ? 40 + Math.random() * 120 : -40 + Math.random() * 120,
+            isSmoke ? 10 + Math.random() * 8 : 4 + Math.random() * 3,
+            isSmoke ? 0.55 + Math.random() * 0.3 : 0.35,
+            isSmoke ? '#f1f5f9' : '#fb923c',
+            isSmoke ? 'smoke' : 'spark',
+            isSmoke ? -60 : 320
+          );
+        }
+        break;
+      }
+      case 'meteor_call':
+      case 'clone_split': {
+        const col = evt.color ?? '#f97316';
+        this.spawnRing(evt.x, evt.y, 130, 0.42, col);
+        for (let i = 0; i < 18; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 100 + Math.random() * 210;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            5 + Math.random() * 4,
+            0.45 + Math.random() * 0.25,
+            i % 2 === 0 ? col : '#fef08a',
+            'spark',
+            140
+          );
+        }
+        break;
+      }
+      case 'quake_rumble': {
+        this.spawnRing(evt.x, evt.y, 190, 0.48, '#ef4444');
+        for (let i = 0; i < 24; i++) {
+          this.spawnParticle(
+            evt.x + (Math.random() - 0.5) * 340,
+            GROUND_Y - 4,
+            (Math.random() - 0.5) * 160,
+            -90 - Math.random() * 160,
+            i % 2 === 0 ? 11 + Math.random() * 8 : 5 + Math.random() * 4,
+            0.6 + Math.random() * 0.35,
+            i % 2 === 0 ? '#d6c7b2' : '#78716c',
+            i % 2 === 0 ? 'smoke' : 'shard',
+            i % 2 === 0 ? -35 : 640
+          );
+        }
+        break;
+      }
       default:
         break;
     }
@@ -895,6 +1177,15 @@ export class ParticlePool {
       }
       c.y += c.vy * dt;
       c.vy *= 0.94;
+    }
+
+    for (let i = 0; i < this.bolts.length; i++) {
+      const b = this.bolts[i];
+      if (!b.active) continue;
+      b.life -= dt;
+      if (b.life <= 0) {
+        b.active = false;
+      }
     }
   }
 }

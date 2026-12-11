@@ -26,6 +26,7 @@ import {
 } from './rules';
 import type {
   AimPreview,
+  ArenaGadgetState,
   BlockState,
   DebrisState,
   HouseMapId,
@@ -34,6 +35,7 @@ import type {
   NeighborState,
   ProjectileState,
   ShockwaveState,
+  SkySurpriseState,
   TeamId,
   Vec2,
   WorldBiomeId,
@@ -256,6 +258,27 @@ export class GameRenderer {
       ctx.restore();
     }
 
+    // Dreamy low-gravity lavender cosmic veil & floating star motes during Moon Gravity anomaly!
+    if (snap.hud.activeAnomaly?.kind === 'moon_gravity' && !isTitleMode) {
+      ctx.save();
+      const moonVeil = ctx.createLinearGradient(0, 0, 0, viewportH * 0.72);
+      moonVeil.addColorStop(0, 'rgba(88, 28, 135, 0.28)');
+      moonVeil.addColorStop(0.55, 'rgba(139, 92, 246, 0.12)');
+      moonVeil.addColorStop(1, 'rgba(139, 92, 246, 0)');
+      ctx.fillStyle = moonVeil;
+      ctx.fillRect(0, 0, viewportW, viewportH * 0.72);
+      for (let i = 0; i < 32; i++) {
+        const sx = (((i * 223 + nowSec * 14) % 997) / 997) * viewportW;
+        const sy = (((i * 157 - nowSec * 24) % 521 + 521) % 521) / 521 * (viewportH * 0.65);
+        const tw = 0.4 + 0.6 * Math.abs(Math.sin(nowSec * 2.4 + i));
+        ctx.fillStyle = `rgba(233, 213, 255, ${(tw * 0.85).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, i % 3 === 0 ? 2.6 : 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     // 2. Apply world camera transform
     ctx.translate(viewportW / 2 + this.camera.shakeX, viewportH / 2 + this.camera.shakeY);
     ctx.scale(this.camera.zoom, this.camera.zoom);
@@ -279,6 +302,13 @@ export class GameRenderer {
     if (snap.mysteryBoxes && snap.mysteryBoxes.length > 0) {
       for (const mb of snap.mysteryBoxes) {
         this.drawMysteryBox(ctx, mb);
+      }
+    }
+
+    // 4c. Interactive Arena Gadgets (linked Warp Portals, Pinball Bumpers, Sky Jetstreams!)
+    if (snap.arenaGadgets && snap.arenaGadgets.length > 0) {
+      for (const gadget of snap.arenaGadgets) {
+        this.drawArenaGadget(ctx, gadget, nowSec);
       }
     }
 
@@ -310,7 +340,15 @@ export class GameRenderer {
 
     // 7. Slingshot aiming bands & ballistic / laser trajectory preview
     if (snap.aim && snap.aim.active && !isTitleMode) {
-      this.drawAimPreview(ctx, snap.aim, snap.hud.wind);
+      const gravityMult = snap.hud.activeAnomaly?.kind === 'moon_gravity' ? 0.58 : 1;
+      this.drawAimPreview(ctx, snap.aim, snap.hud.wind, gravityMult);
+    }
+
+    // 8. Drifting Sky Surprises (Hot-Air Mystery Balloons & Parachute Airdrop Crates!)
+    if (snap.skySurprises && snap.skySurprises.length > 0) {
+      for (const sky of snap.skySurprises) {
+        this.drawSkySurprise(ctx, sky, nowSec);
+      }
     }
 
     // 9. Active projectiles
@@ -1770,8 +1808,10 @@ export class GameRenderer {
           ctx.arc(74, baseY - 115, 6, 0, Math.PI * 2);
           ctx.fill();
         }
-      } else if (h.mapId === 'procedural' && spec.ornaments && spec.ornaments.length > 0) {
-        // Seeded procedural architectural ornaments — EVERY ornament is strictly support-gated!
+      }
+
+      // Support-gated architectural ornaments for BOTH handcrafted showcase landmarks AND procedural houses!
+      if (spec.ornaments && spec.ornaments.length > 0) {
         const flagDir = wind >= -0.4 ? (wind > 0.4 ? 1 : dir) : -1;
         const leafSway = Math.sin(nowSec * 1.8 + dir) * (5 + Math.abs(wind) * 0.6) + wind * 1.1;
 
@@ -3033,13 +3073,408 @@ export class GameRenderer {
             ctx.arc(0, 0, 8, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
+          } else if (orn.kind === 'flying_buttress') {
+            // Sweeping Gothic limestone flying buttress arch leaning outward from stepped facade!
+            const outDir = Math.sign(ox || dir) || 1;
+            const bw = Math.abs(orn.width ?? 76);
+            const bh = orn.height ?? 98;
+            const stoneFill = orn.accent ?? '#94a3b8';
+            const trimCol = orn.secondaryAccent ?? '#475569';
+            const innerX = ox - outDir * bw * 0.42;
+            const outerX = ox + outDir * bw * 0.48;
+
+            // Outer vertical buttress pier + pointed Gothic pinnacle finial
+            ctx.fillStyle = stoneFill;
+            ctx.strokeStyle = '#1e293b';
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.roundRect(outerX - 10, oy - bh * 0.56, 20, bh * 0.58, 3);
+            ctx.fill();
+            ctx.stroke();
+
+            // Pointed carved stone pinnacle cap on outer pier
+            ctx.fillStyle = trimCol;
+            ctx.beginPath();
+            ctx.moveTo(outerX - 12, oy - bh * 0.56);
+            ctx.lineTo(outerX, oy - bh * 0.92);
+            ctx.lineTo(outerX + 12, oy - bh * 0.56);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // Sweeping arched stone flyer strut connecting upper wall down to outer pier
+            ctx.fillStyle = stoneFill;
+            ctx.beginPath();
+            ctx.moveTo(innerX, oy - bh * 0.94);
+            ctx.quadraticCurveTo((innerX + outerX) * 0.5, oy - bh * 0.88, outerX, oy - bh * 0.46);
+            ctx.lineTo(outerX, oy - bh * 0.28);
+            ctx.quadraticCurveTo((innerX + outerX) * 0.5, oy - bh * 0.66, innerX, oy - bh * 0.72);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          } else if (orn.kind === 'rose_window') {
+            // Luminous stained-glass Gothic Rose Window medallion with stone tracery spokes!
+            const r = orn.radius ?? 34;
+            const glow = 0.22 + 0.08 * Math.sin(nowSec * 2.4 + ox * 0.05);
+
+            // Warm sunlit glow behind the stained glass
+            ctx.fillStyle = `rgba(253, 224, 71, ${glow.toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(ox, oy, r + 9, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Carved stone outer surround ring
+            ctx.fillStyle = '#334155';
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 2.6;
+            ctx.beginPath();
+            ctx.arc(ox, oy, r + 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            // Radiant stained-glass jewel petals (12 segments)
+            const jewelPalette = ['#e11d48', '#2563eb', '#f59e0b', '#059669', '#7c3aed', '#0284c7'];
+            const petals = 12;
+            for (let p = 0; p < petals; p++) {
+              const a0 = (p / petals) * Math.PI * 2;
+              const a1 = ((p + 1) / petals) * Math.PI * 2;
+              ctx.fillStyle = jewelPalette[p % jewelPalette.length];
+              ctx.beginPath();
+              ctx.moveTo(ox, oy);
+              ctx.arc(ox, oy, r, a0, a1);
+              ctx.closePath();
+              ctx.fill();
+            }
+
+            // Stone wheel tracery mullions & concentric trefoil rings
+            ctx.strokeStyle = '#1e293b';
+            ctx.lineWidth = 2.1;
+            ctx.beginPath();
+            ctx.arc(ox, oy, r, 0, Math.PI * 2);
+            ctx.arc(ox, oy, r * 0.56, 0, Math.PI * 2);
+            for (let p = 0; p < petals; p++) {
+              const a = (p / petals) * Math.PI * 2;
+              ctx.moveTo(ox, oy);
+              ctx.lineTo(ox + Math.cos(a) * r, oy + Math.sin(a) * r);
+            }
+            ctx.stroke();
+
+            // Glowing golden sunburst center medallion
+            ctx.fillStyle = '#fef08a';
+            ctx.strokeStyle = '#92400e';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(ox, oy, r * 0.24, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (orn.kind === 'balcony_railing') {
+            // Ornate wrought-iron / sculpted balustrade terrace railing with corner finials!
+            const halfW = (orn.width ?? 120) * 0.5;
+            const rh = orn.height ?? 24;
+            const railCol = orn.accent ?? '#334155';
+            const finialCol = orn.secondaryAccent ?? '#f59e0b';
+
+            // Top & bottom horizontal rails
+            ctx.strokeStyle = railCol;
+            ctx.lineWidth = 3.2;
+            ctx.beginPath();
+            ctx.moveTo(ox - halfW, oy - rh);
+            ctx.lineTo(ox + halfW, oy - rh);
+            ctx.moveTo(ox - halfW, oy - 3);
+            ctx.lineTo(ox + halfW, oy - 3);
+            ctx.stroke();
+
+            // Baluster spindles & filigree arches
+            ctx.lineWidth = 2;
+            const step = 14;
+            for (let bx = ox - halfW + 7; bx <= ox + halfW - 7; bx += step) {
+              ctx.beginPath();
+              ctx.moveTo(bx, oy - 3);
+              ctx.lineTo(bx, oy - rh);
+              ctx.stroke();
+            }
+            // Corner stone/brass newel posts with golden urn finials
+            ctx.fillStyle = railCol;
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 1.8;
+            for (const px of [ox - halfW, ox + halfW]) {
+              ctx.fillRect(px - 4, oy - rh - 3, 8, rh + 3);
+              ctx.strokeRect(px - 4, oy - rh - 3, 8, rh + 3);
+              ctx.fillStyle = finialCol;
+              ctx.beginPath();
+              ctx.arc(px, oy - rh - 6, 4.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = railCol;
+            }
+          } else if (orn.kind === 'deco_fin') {
+            // Sleek Art-Deco stepped obsidian & brushed-gold setback pinnacle wing fin!
+            const fw = orn.width ?? 42;
+            const fh = orn.height ?? 68;
+            const bodyCol = orn.accent ?? '#1e293b';
+            const goldCol = orn.secondaryAccent ?? '#f59e0b';
+
+            ctx.fillStyle = bodyCol;
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.moveTo(ox - fw * 0.5, oy + 2);
+            ctx.lineTo(ox - fw * 0.42, oy - fh * 0.46);
+            ctx.lineTo(ox - fw * 0.22, oy - fh * 0.56);
+            ctx.lineTo(ox - fw * 0.16, oy - fh * 0.82);
+            ctx.lineTo(ox, oy - fh);
+            ctx.lineTo(ox + fw * 0.16, oy - fh * 0.82);
+            ctx.lineTo(ox + fw * 0.22, oy - fh * 0.56);
+            ctx.lineTo(ox + fw * 0.42, oy - fh * 0.46);
+            ctx.lineTo(ox + fw * 0.5, oy + 2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // Gilded Art-Deco vertical flutes
+            ctx.strokeStyle = goldCol;
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(ox, oy - fh + 6);
+            ctx.lineTo(ox, oy - 3);
+            ctx.moveTo(ox - fw * 0.24, oy - fh * 0.5);
+            ctx.lineTo(ox - fw * 0.24, oy - 3);
+            ctx.moveTo(ox + fw * 0.24, oy - fh * 0.5);
+            ctx.lineTo(ox + fw * 0.24, oy - 3);
+            ctx.stroke();
+          } else if (orn.kind === 'arch_portico') {
+            // Monumental grand-entrance vaulted stone arch portico rising upward from floor baseline `oy`!
+            const halfW = (orn.width ?? 164) * 0.5;
+            const ah = orn.height ?? 92;
+            const topY = oy - ah;
+            const stoneCol = orn.accent ?? '#cbd5e1';
+            const trimCol = orn.secondaryAccent ?? '#f59e0b';
+            const archR = Math.min(halfW * 0.68, ah * 0.46);
+            const springY = topY + archR + 10;
+
+            // Recessed archway depth shadow inside portico
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+            ctx.beginPath();
+            ctx.moveTo(ox - archR, oy);
+            ctx.lineTo(ox - archR, springY);
+            ctx.arc(ox, springY, archR, Math.PI, 0);
+            ctx.lineTo(ox + archR, oy);
+            ctx.closePath();
+            ctx.fill();
+
+            // Carved arch voussoir stone ring
+            ctx.strokeStyle = stoneCol;
+            ctx.lineWidth = 8.5;
+            ctx.beginPath();
+            ctx.arc(ox, springY, archR + 3, Math.PI, 0);
+            ctx.stroke();
+            ctx.strokeStyle = '#1e293b';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(ox, springY, archR + 7.5, Math.PI, 0);
+            ctx.stroke();
+
+            // Carved central keystone crowning the arch
+            ctx.fillStyle = trimCol;
+            ctx.strokeStyle = '#1e293b';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(ox - 8, topY + 2);
+            ctx.lineTo(ox + 8, topY + 2);
+            ctx.lineTo(ox + 5, topY + 16);
+            ctx.lineTo(ox - 5, topY + 16);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          } else if (orn.kind === 'hanging_waterfall') {
+            // Sparkling turquoise Hanging Gardens terrace waterfall ribbon with animated foam streaks & mist!
+            const ww = orn.width ?? 34;
+            const wh = orn.height ?? 160;
+            const wfGrad = ctx.createLinearGradient(ox, oy, ox, oy + wh);
+            wfGrad.addColorStop(0, 'rgba(224, 242, 254, 0.94)');
+            wfGrad.addColorStop(0.55, 'rgba(56, 189, 248, 0.82)');
+            wfGrad.addColorStop(1, 'rgba(186, 230, 253, 0.92)');
+            ctx.fillStyle = wfGrad;
+            ctx.beginPath();
+            ctx.roundRect(ox - ww * 0.5, oy, ww, wh, 8);
+            ctx.fill();
+
+            // Racing white foam streaks
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+            for (let i = 0; i < 5; i++) {
+              const fy = oy + ((nowSec * 125 + i * (wh / 5)) % Math.max(24, wh - 22));
+              ctx.fillRect(ox - ww * 0.32 + (i % 3) * (ww * 0.26), fy, 4.5, 20);
+            }
+            // Foaming splash cloud at terrace basin
+            const pulse = Math.sin(nowSec * 5.8 + ox) * 2.8;
+            ctx.fillStyle = 'rgba(224, 242, 254, 0.88)';
+            ctx.beginPath();
+            ctx.arc(ox - ww * 0.3, oy + wh - 2, 12 + pulse * 0.4, 0, Math.PI * 2);
+            ctx.arc(ox + ww * 0.25, oy + wh - 3, 13 - pulse * 0.4, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (orn.kind === 'mansard_dormer') {
+            // Grand Parisian Belle-Epoque oxidized verdigris-copper Mansard roof with gilded dormers & cresting!
+            const halfW = (orn.width ?? 220) * 0.5;
+            const mh = orn.height ?? 88;
+            const roofCol = orn.accent ?? '#1f7a6e';
+            const goldCol = orn.secondaryAccent ?? '#f59e0b';
+
+            // Curved convex mansard trapezoidal silhouette
+            ctx.fillStyle = roofCol;
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 2.8;
+            ctx.beginPath();
+            ctx.moveTo(ox - halfW - 6, oy + 2);
+            ctx.quadraticCurveTo(ox - halfW * 0.88, oy - mh * 0.56, ox - halfW * 0.62, oy - mh);
+            ctx.lineTo(ox + halfW * 0.62, oy - mh);
+            ctx.quadraticCurveTo(ox + halfW * 0.88, oy - mh * 0.56, ox + halfW + 6, oy + 2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // Standing copper seam ribs
+            ctx.strokeStyle = 'rgba(204, 251, 241, 0.28)';
+            ctx.lineWidth = 1.8;
+            for (let t = -0.5; t <= 0.5; t += 0.25) {
+              ctx.beginPath();
+              ctx.moveTo(ox + halfW * t * 1.4, oy);
+              ctx.lineTo(ox + halfW * t * 1.15, oy - mh + 3);
+              ctx.stroke();
+            }
+
+            // Gilded rooftop iron cresting crown rail
+            ctx.strokeStyle = goldCol;
+            ctx.lineWidth = 2.8;
+            ctx.beginPath();
+            ctx.moveTo(ox - halfW * 0.62, oy - mh);
+            ctx.lineTo(ox + halfW * 0.62, oy - mh);
+            ctx.moveTo(ox - halfW * 0.62, oy - mh - 12);
+            ctx.lineTo(ox + halfW * 0.62, oy - mh - 12);
+            ctx.stroke();
+            for (let cx = ox - halfW * 0.54; cx <= ox + halfW * 0.54; cx += 18) {
+              ctx.beginPath();
+              ctx.moveTo(cx, oy - mh);
+              ctx.lineTo(cx, oy - mh - 14);
+              ctx.stroke();
+            }
+
+            // Warm lit bullseye / arched dormer windows across the mansard face!
+            const dormerXs = halfW > 110 ? [-halfW * 0.36, 0, halfW * 0.36] : [0];
+            for (const dx of dormerXs) {
+              const dy = oy - mh * 0.44;
+              ctx.fillStyle = '#fef3c7';
+              ctx.strokeStyle = goldCol;
+              ctx.lineWidth = 3;
+              ctx.beginPath();
+              ctx.arc(ox + dx, dy, Math.min(16, mh * 0.22), 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              ctx.strokeStyle = '#1e293b';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.moveTo(ox + dx - 12, dy);
+              ctx.lineTo(ox + dx + 12, dy);
+              ctx.moveTo(ox + dx, dy - 12);
+              ctx.lineTo(ox + dx, dy + 12);
+              ctx.stroke();
+            }
+          } else if (orn.kind === 'lantern_garland') {
+            // Gently swaying catenary festoon wire draped with glowing lanterns!
+            const halfW = (orn.width ?? 220) * 0.5;
+            const sag = 24 + Math.sin(nowSec * 2.2 + ox * 0.02) * 3;
+            const lanCol = orn.accent ?? '#ef4444';
+            const glowCol = orn.secondaryAccent ?? '#fde047';
+
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(ox - halfW, oy + 4);
+            ctx.quadraticCurveTo(ox, oy + 4 + sag * 2, ox + halfW, oy + 4);
+            ctx.stroke();
+
+            const count = Math.max(4, Math.min(7, Math.round((halfW * 2) / 42)));
+            for (let i = 1; i < count; i++) {
+              const t = i / count;
+              const lx = ox - halfW + halfW * 2 * t;
+              const ly = oy + 4 + 4 * sag * t * (1 - t);
+              const swayL = Math.sin(nowSec * 3.1 + i * 1.1) * 2.5;
+              ctx.fillStyle = 'rgba(253, 224, 71, 0.28)';
+              ctx.beginPath();
+              ctx.arc(lx + swayL, ly + 10, 12, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = i % 2 === 0 ? glowCol : lanCol;
+              ctx.strokeStyle = '#1e293b';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.ellipse(lx + swayL, ly + 10, 6.5, 8.5, 0, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            }
+          } else if (orn.kind === 'bell_belfry') {
+            // Soaring Gothic Cathedral stone belfry arch with swaying bronze bell & golden cross spire!
+            const halfW = (orn.width ?? 140) * 0.5;
+            const bh = orn.height ?? 116;
+            const stoneCol = orn.accent ?? '#475569';
+            const goldCol = orn.secondaryAccent ?? '#f59e0b';
+
+            // Twin stone belfry piers
+            ctx.fillStyle = stoneCol;
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 2.6;
+            ctx.fillRect(ox - halfW * 0.72, oy - bh * 0.54, 18, bh * 0.56);
+            ctx.strokeRect(ox - halfW * 0.72, oy - bh * 0.54, 18, bh * 0.56);
+            ctx.fillRect(ox + halfW * 0.72 - 18, oy - bh * 0.54, 18, bh * 0.56);
+            ctx.strokeRect(ox + halfW * 0.72 - 18, oy - bh * 0.54, 18, bh * 0.56);
+
+            // Steep Gothic pointed gable spire above belfry arch
+            ctx.fillStyle = '#334155';
+            ctx.beginPath();
+            ctx.moveTo(ox - halfW * 0.84, oy - bh * 0.5);
+            ctx.lineTo(ox, oy - bh);
+            ctx.lineTo(ox + halfW * 0.84, oy - bh * 0.5);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // Golden cross finial atop the gothic spire
+            ctx.strokeStyle = goldCol;
+            ctx.lineWidth = 3.4;
+            ctx.beginPath();
+            ctx.moveTo(ox, oy - bh);
+            ctx.lineTo(ox, oy - bh - 26);
+            ctx.moveTo(ox - 9, oy - bh - 17);
+            ctx.lineTo(ox + 9, oy - bh - 17);
+            ctx.stroke();
+
+            // Gently swaying golden cathedral bell inside the open belfry arch!
+            const swing = Math.sin(nowSec * 1.9 + ox * 0.03) * 0.14;
+            ctx.save();
+            ctx.translate(ox, oy - bh * 0.46);
+            ctx.rotate(swing);
+            ctx.fillStyle = goldCol;
+            ctx.strokeStyle = '#451a03';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(-7, 0);
+            ctx.lineTo(7, 0);
+            ctx.quadraticCurveTo(10, 16, 17, 26);
+            ctx.lineTo(-17, 26);
+            ctx.quadraticCurveTo(-10, 16, -7, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#78350f';
+            ctx.beginPath();
+            ctx.arc(0, 28, 3.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
           }
         }
       }
 
-      // 2. Interior cozy room wallpaper silhouettes — only drawn inside surviving enclosed bays!
-      //    Prevents leaving a floating white/cream ghost outline of a house once it is destroyed.
-      if (h.mapId === 'procedural' && spec.wallpaperTint) {
+      // 2. Interior cozy room wallpaper silhouettes + 3D cutaway architectural detailing — ONLY drawn inside surviving enclosed bays!
+      //    Prevents leaving a floating ghost outline of a house once it is destroyed.
+      if (spec.wallpaperTint) {
         ctx.fillStyle = spec.wallpaperTint;
       } else if (h.mapId === 'pagoda') {
         ctx.fillStyle = h.team === 'left' ? 'rgba(254, 243, 199, 0.44)' : 'rgba(224, 242, 254, 0.44)';
@@ -3052,96 +3487,291 @@ export class GameRenderer {
       } else {
         ctx.fillStyle = h.team === 'left' ? 'rgba(255, 244, 228, 0.38)' : 'rgba(232, 242, 252, 0.38)';
       }
+      const baseWallpaperFill = ctx.fillStyle;
+      const isGothicArch =
+        h.mapId === 'grand_cathedral' ||
+        h.mapId === 'citadel' ||
+        h.mapId === 'colossal_citadel' ||
+        spec.wallpaperPattern === 'brick_interior';
+      const isClassicalArch =
+        h.mapId === 'hanging_gardens' ||
+        h.mapId === 'clockwork_opera' ||
+        h.mapId === 'grand_palace' ||
+        h.mapId === 'mansion' ||
+        spec.wallpaperPattern === 'stripes';
+      const isDecoArch =
+        h.mapId === 'titan_skyscraper' ||
+        h.mapId === 'mega_skyscraper' ||
+        h.mapId === 'observatory' ||
+        spec.wallpaperPattern === 'chevron' ||
+        spec.wallpaperPattern === 'grid_tile';
+      const isTimberArch =
+        h.mapId === 'treehouse' ||
+        h.mapId === 'pagoda' ||
+        h.mapId === 'galleon' ||
+        spec.wallpaperPattern === 'wood_paneling';
+
       const drawPatternedWallpaperRect = (left: number, top: number, width: number, height: number) => {
+        ctx.fillStyle = baseWallpaperFill;
         ctx.fillRect(left, top, width, height);
+        if (width < 22 || height < 24) return;
         const pat = spec.wallpaperPattern;
-        if (!pat || pat === 'solid' || width < 24 || height < 24) return;
         ctx.save();
         ctx.beginPath();
         ctx.rect(left, top, width, height);
         ctx.clip();
-        if (pat === 'stripes') {
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.055)';
-          for (let sx = Math.floor(left / 20) * 20; sx < left + width; sx += 20) {
-            ctx.fillRect(sx, top, 8, height);
-          }
-        } else if (pat === 'wood_paneling') {
-          ctx.strokeStyle = 'rgba(120, 53, 15, 0.14)';
-          ctx.lineWidth = 1.6;
-          for (let sx = Math.floor(left / 22) * 22; sx < left + width; sx += 22) {
-            ctx.beginPath();
-            ctx.moveTo(sx, top);
-            ctx.lineTo(sx, top + height);
-            ctx.stroke();
-          }
-          // Chair-rail wainscot line
-          ctx.fillStyle = 'rgba(120, 53, 15, 0.1)';
-          ctx.fillRect(left, top + height * 0.68, width, height * 0.32);
-        } else if (pat === 'polka') {
-          ctx.fillStyle = 'rgba(236, 72, 153, 0.13)';
-          for (let py = Math.floor(top / 24) * 24 + 10; py < top + height; py += 24) {
-            for (let px = Math.floor(left / 24) * 24 + 10; px < left + width; px += 24) {
-              ctx.beginPath();
-              ctx.arc(px, py, 3.6, 0, Math.PI * 2);
-              ctx.fill();
+        if (pat && pat !== 'solid') {
+          if (pat === 'stripes') {
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.055)';
+            for (let sx = Math.floor(left / 20) * 20; sx < left + width; sx += 20) {
+              ctx.fillRect(sx, top, 8, height);
             }
-          }
-        } else if (pat === 'grid_tile') {
-          ctx.strokeStyle = 'rgba(14, 116, 144, 0.14)';
-          ctx.lineWidth = 1.2;
-          for (let gx = Math.floor(left / 24) * 24; gx < left + width; gx += 24) {
-            ctx.beginPath();
-            ctx.moveTo(gx, top);
-            ctx.lineTo(gx, top + height);
-            ctx.stroke();
-          }
-          for (let gy = Math.floor(top / 24) * 24; gy < top + height; gy += 24) {
-            ctx.beginPath();
-            ctx.moveTo(left, gy);
-            ctx.lineTo(left + width, gy);
-            ctx.stroke();
-          }
-        } else if (pat === 'brick_interior') {
-          ctx.strokeStyle = 'rgba(71, 85, 105, 0.14)';
-          ctx.lineWidth = 1.2;
-          let row = 0;
-          for (let by = Math.floor(top / 16) * 16; by < top + height; by += 16) {
-            ctx.beginPath();
-            ctx.moveTo(left, by);
-            ctx.lineTo(left + width, by);
-            ctx.stroke();
-            const off = (row++ % 2) * 16;
-            for (let bx = Math.floor(left / 32) * 32 + off; bx < left + width; bx += 32) {
+          } else if (pat === 'wood_paneling') {
+            ctx.strokeStyle = 'rgba(120, 53, 15, 0.14)';
+            ctx.lineWidth = 1.6;
+            for (let sx = Math.floor(left / 22) * 22; sx < left + width; sx += 22) {
               ctx.beginPath();
-              ctx.moveTo(bx, by);
-              ctx.lineTo(bx, by + 16);
+              ctx.moveTo(sx, top);
+              ctx.lineTo(sx, top + height);
+              ctx.stroke();
+            }
+            ctx.fillStyle = 'rgba(120, 53, 15, 0.1)';
+            ctx.fillRect(left, top + height * 0.68, width, height * 0.32);
+          } else if (pat === 'polka') {
+            ctx.fillStyle = 'rgba(236, 72, 153, 0.13)';
+            for (let py = Math.floor(top / 24) * 24 + 10; py < top + height; py += 24) {
+              for (let px = Math.floor(left / 24) * 24 + 10; px < left + width; px += 24) {
+                ctx.beginPath();
+                ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          } else if (pat === 'grid_tile') {
+            ctx.strokeStyle = 'rgba(14, 116, 144, 0.14)';
+            ctx.lineWidth = 1.2;
+            for (let gx = Math.floor(left / 24) * 24; gx < left + width; gx += 24) {
+              ctx.beginPath();
+              ctx.moveTo(gx, top);
+              ctx.lineTo(gx, top + height);
+              ctx.stroke();
+            }
+            for (let gy = Math.floor(top / 24) * 24; gy < top + height; gy += 24) {
+              ctx.beginPath();
+              ctx.moveTo(left, gy);
+              ctx.lineTo(left + width, gy);
+              ctx.stroke();
+            }
+          } else if (pat === 'brick_interior') {
+            ctx.strokeStyle = 'rgba(71, 85, 105, 0.14)';
+            ctx.lineWidth = 1.2;
+            let row = 0;
+            for (let by = Math.floor(top / 16) * 16; by < top + height; by += 16) {
+              ctx.beginPath();
+              ctx.moveTo(left, by);
+              ctx.lineTo(left + width, by);
+              ctx.stroke();
+              const off = (row++ % 2) * 16;
+              for (let bx = Math.floor(left / 32) * 32 + off; bx < left + width; bx += 32) {
+                ctx.beginPath();
+                ctx.moveTo(bx, by);
+                ctx.lineTo(bx, by + 16);
+                ctx.stroke();
+              }
+            }
+          } else if (pat === 'starry') {
+            ctx.fillStyle = 'rgba(124, 58, 237, 0.18)';
+            for (let py = Math.floor(top / 28) * 28 + 12; py < top + height; py += 28) {
+              for (let px = Math.floor(left / 30) * 30 + ((py / 28) % 2) * 14; px < left + width; px += 30) {
+                ctx.beginPath();
+                ctx.moveTo(px, py - 4);
+                ctx.lineTo(px + 3, py);
+                ctx.lineTo(px, py + 4);
+                ctx.lineTo(px - 3, py);
+                ctx.closePath();
+                ctx.fill();
+              }
+            }
+          } else if (pat === 'chevron') {
+            ctx.strokeStyle = 'rgba(180, 83, 9, 0.16)';
+            ctx.lineWidth = 1.6;
+            for (let cy = Math.floor(top / 22) * 22 + 8; cy < top + height; cy += 22) {
+              ctx.beginPath();
+              for (let cx = Math.floor(left / 24) * 24; cx < left + width + 24; cx += 24) {
+                ctx.moveTo(cx, cy + 5);
+                ctx.lineTo(cx + 12, cy - 5);
+                ctx.lineTo(cx + 24, cy + 5);
+              }
               ctx.stroke();
             }
           }
-        } else if (pat === 'starry') {
-          ctx.fillStyle = 'rgba(124, 58, 237, 0.18)';
-          for (let py = Math.floor(top / 28) * 28 + 12; py < top + height; py += 28) {
-            for (let px = Math.floor(left / 30) * 30 + ((py / 28) % 2) * 14; px < left + width; px += 30) {
+        }
+
+        // 3D Dollhouse Cutaway Interior Ambient Occlusion & Baseboard Trim
+        const aoGrad = ctx.createLinearGradient(0, top, 0, top + Math.min(28, height * 0.32));
+        aoGrad.addColorStop(0, 'rgba(15, 23, 42, 0.24)');
+        aoGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+        ctx.fillStyle = aoGrad;
+        ctx.fillRect(left, top, width, Math.min(28, height * 0.32));
+
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.11)';
+        ctx.fillRect(left, top, 7, height);
+        ctx.fillRect(left + width - 7, top, 7, height);
+        ctx.fillRect(left, top + height - 8, width, 8);
+
+        // Style-matched architectural interior vaulting, arches & knee-braces!
+        if (width >= 58 && height >= 54) {
+          const cx = left + width * 0.5;
+          if (isGothicArch) {
+            // Pointed stone Gothic ceiling vault ribs & spandrel shadows
+            ctx.fillStyle = 'rgba(30, 41, 59, 0.14)';
+            ctx.beginPath();
+            ctx.moveTo(left, top);
+            ctx.lineTo(left + width, top);
+            ctx.lineTo(left + width, top + 28);
+            ctx.quadraticCurveTo(left + width * 0.72, top + 4, cx, top + 2);
+            ctx.quadraticCurveTo(left + width * 0.28, top + 4, left, top + 28);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(51, 65, 85, 0.32)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(left + 4, top + 28);
+            ctx.quadraticCurveTo(left + width * 0.28, top + 4, cx, top + 3);
+            ctx.quadraticCurveTo(left + width * 0.72, top + 4, left + width - 4, top + 28);
+            ctx.stroke();
+          } else if (isClassicalArch) {
+            // Graceful classical semicircular vaulted arch & gilded crown trim
+            const archDrop = Math.min(26, height * 0.26);
+            ctx.fillStyle = 'rgba(120, 53, 15, 0.1)';
+            ctx.beginPath();
+            ctx.moveTo(left, top);
+            ctx.lineTo(left + width, top);
+            ctx.lineTo(left + width, top + archDrop);
+            ctx.quadraticCurveTo(cx, top - 4, left, top + archDrop);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(217, 119, 6, 0.32)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(left + 4, top + archDrop);
+            ctx.quadraticCurveTo(cx, top - 3, left + width - 4, top + archDrop);
+            ctx.stroke();
+          } else if (isDecoArch) {
+            // Stepped Art-Deco gilded corner transom brackets
+            ctx.strokeStyle = 'rgba(217, 119, 6, 0.36)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(left + 4, top + 22);
+            ctx.lineTo(left + 12, top + 22);
+            ctx.lineTo(left + 12, top + 12);
+            ctx.lineTo(left + 24, top + 12);
+            ctx.lineTo(left + 24, top + 4);
+            ctx.moveTo(left + width - 4, top + 22);
+            ctx.lineTo(left + width - 12, top + 22);
+            ctx.lineTo(left + width - 12, top + 12);
+            ctx.lineTo(left + width - 24, top + 12);
+            ctx.lineTo(left + width - 24, top + 4);
+            ctx.stroke();
+          } else if (isTimberArch) {
+            // Diagonal carved oak knee-braces supporting overhead beams
+            ctx.strokeStyle = 'rgba(92, 52, 21, 0.36)';
+            ctx.lineWidth = 3.5;
+            ctx.beginPath();
+            ctx.moveTo(left + 4, top + 24);
+            ctx.lineTo(left + 24, top + 4);
+            ctx.moveTo(left + width - 4, top + 24);
+            ctx.lineTo(left + width - 24, top + 4);
+            ctx.stroke();
+          }
+
+          // Deterministic interior storytelling details (arched backdrop windows, staircases, chandeliers, paintings)
+          const bayHash = Math.abs(Math.imul(Math.round(left / 24) + 17, 73856093) ^ Math.imul(Math.round(top / 24) + 31, 19349663));
+          const featureSlot = bayHash % 5;
+          if (width >= 76 && height >= 68) {
+            if (featureSlot === 0 || featureSlot === 3) {
+              // Glowing arched interior backdrop window with crisp mullions!
+              const winW = Math.min(34, width * 0.32);
+              const winH = Math.min(44, height * 0.46);
+              const wy = top + height * 0.22;
+              ctx.fillStyle = h.mapId === 'grand_cathedral' ? 'rgba(147, 197, 253, 0.36)' : 'rgba(254, 243, 199, 0.44)';
+              ctx.strokeStyle = 'rgba(51, 65, 85, 0.34)';
+              ctx.lineWidth = 1.8;
               ctx.beginPath();
-              ctx.moveTo(px, py - 4);
-              ctx.lineTo(px + 3, py);
-              ctx.lineTo(px, py + 4);
-              ctx.lineTo(px - 3, py);
+              ctx.moveTo(cx - winW * 0.5, wy + winH);
+              ctx.lineTo(cx - winW * 0.5, wy + winW * 0.45);
+              ctx.arc(cx, wy + winW * 0.45, winW * 0.5, Math.PI, 0);
+              ctx.lineTo(cx + winW * 0.5, wy + winH);
               ctx.closePath();
               ctx.fill();
+              ctx.stroke();
+              // Window crossbars
+              ctx.beginPath();
+              ctx.moveTo(cx, wy + 2);
+              ctx.lineTo(cx, wy + winH);
+              ctx.moveTo(cx - winW * 0.5, wy + winH * 0.56);
+              ctx.lineTo(cx + winW * 0.5, wy + winH * 0.56);
+              ctx.stroke();
+            } else if (featureSlot === 1 && width >= 92) {
+              // Sweeping diagonal interior staircase with banister handrail!
+              const flipS = (bayHash & 8) === 0 ? 1 : -1;
+              const x0 = flipS > 0 ? left + 14 : left + width - 14;
+              const x1 = flipS > 0 ? left + width - 14 : left + 14;
+              const y0 = top + height - 6;
+              const y1 = top + 14;
+              ctx.strokeStyle = 'rgba(71, 52, 36, 0.28)';
+              ctx.lineWidth = 3.2;
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              // Parallel banister handrail
+              ctx.moveTo(x0, y0 - 14);
+              ctx.lineTo(x1, y1 - 14);
+              ctx.stroke();
+              ctx.lineWidth = 1.4;
+              const steps = 6;
+              for (let s = 1; s < steps; s++) {
+                const t = s / steps;
+                const sx = x0 + (x1 - x0) * t;
+                const sy = y0 + (y1 - y0) * t;
+                ctx.beginPath();
+                ctx.moveTo(sx, sy);
+                ctx.lineTo(sx, sy - 14);
+                ctx.stroke();
+              }
+            } else if (featureSlot === 2) {
+              // Ceiling-hung brass chandelier / pendant lantern with warm ambient glow!
+              const drop = Math.min(24, height * 0.24);
+              ctx.fillStyle = 'rgba(253, 224, 71, 0.22)';
+              ctx.beginPath();
+              ctx.arc(cx, top + drop + 4, 22, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = 'rgba(120, 53, 15, 0.45)';
+              ctx.lineWidth = 1.8;
+              ctx.beginPath();
+              ctx.moveTo(cx, top);
+              ctx.lineTo(cx, top + drop);
+              ctx.moveTo(cx - 13, top + drop);
+              ctx.quadraticCurveTo(cx, top + drop + 6, cx + 13, top + drop);
+              ctx.stroke();
+              ctx.fillStyle = 'rgba(254, 240, 138, 0.85)';
+              ctx.beginPath();
+              ctx.arc(cx - 12, top + drop - 2, 2.5, 0, Math.PI * 2);
+              ctx.arc(cx, top + drop - 1, 2.8, 0, Math.PI * 2);
+              ctx.arc(cx + 12, top + drop - 2, 2.5, 0, Math.PI * 2);
+              ctx.fill();
+            } else if (featureSlot === 4) {
+              // Framed gallery artwork hanging on interior wall!
+              const fw = Math.min(34, width * 0.34);
+              const fh = Math.min(24, height * 0.26);
+              const fy = top + height * 0.3;
+              ctx.fillStyle = 'rgba(180, 83, 9, 0.25)';
+              ctx.strokeStyle = 'rgba(120, 53, 15, 0.38)';
+              ctx.lineWidth = 2;
+              ctx.fillRect(cx - fw * 0.5, fy, fw, fh);
+              ctx.strokeRect(cx - fw * 0.5, fy, fw, fh);
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+              ctx.fillRect(cx - fw * 0.5 + 3, fy + 3, fw - 6, fh - 6);
             }
-          }
-        } else if (pat === 'chevron') {
-          ctx.strokeStyle = 'rgba(180, 83, 9, 0.16)';
-          ctx.lineWidth = 1.6;
-          for (let cy = Math.floor(top / 22) * 22 + 8; cy < top + height; cy += 22) {
-            ctx.beginPath();
-            for (let cx = Math.floor(left / 24) * 24; cx < left + width + 24; cx += 24) {
-              ctx.moveTo(cx, cy + 5);
-              ctx.lineTo(cx + 12, cy - 5);
-              ctx.lineTo(cx + 24, cy + 5);
-            }
-            ctx.stroke();
           }
         }
         ctx.restore();
@@ -4491,6 +5121,150 @@ export class GameRenderer {
         ctx.lineTo(lx + 8, -hh + 10);
         ctx.stroke();
       }
+    } else if (style === 'marble_colonnade') {
+      // Sculpted cream Carrara marble fluted colonnade pillars & classical dentil entablature slabs!
+      ctx.fillStyle = '#f8f5ec';
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      if (blk.h > blk.w) {
+        // Fluted vertical grooves
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+        ctx.lineWidth = 1.6;
+        for (let fx = -hw + 7; fx <= hw - 7; fx += 6) {
+          ctx.beginPath();
+          ctx.moveTo(fx, -hh + 12);
+          ctx.lineTo(fx, hh - 12);
+          ctx.stroke();
+        }
+        // Sculpted golden-trimmed Corinthian capital & plinth base
+        ctx.fillStyle = '#e7e2d3';
+        ctx.fillRect(-hw - 2, -hh, blk.w + 4, 10);
+        ctx.strokeRect(-hw - 2, -hh, blk.w + 4, 10);
+        ctx.fillRect(-hw - 2, hh - 10, blk.w + 4, 10);
+        ctx.strokeRect(-hw - 2, hh - 10, blk.w + 4, 10);
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(-hw, -hh + 9, blk.w, 2.5);
+      } else {
+        // Classical veined marble cornice slab with dentil frieze
+        ctx.fillStyle = '#e7e2d3';
+        ctx.fillRect(-hw + 2, -hh + 2, blk.w - 4, 6);
+        ctx.fillStyle = '#94a3b8';
+        for (let dx = -hw + 10; dx < hw - 8; dx += 14) {
+          ctx.fillRect(dx, hh - 6, 7, 4);
+        }
+        ctx.fillStyle = 'rgba(217, 119, 6, 0.55)';
+        ctx.fillRect(-hw + 2, -hh + 8, blk.w - 4, 2.2);
+      }
+    } else if (style === 'gothic_rib') {
+      // Carved cathedral limestone ashlar with clustered vertical Gothic stone ribs & chamfered stringcourses!
+      ctx.fillStyle = blk.material === 'roof' ? '#475569' : '#cbd5e1';
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      if (blk.h > blk.w) {
+        // Vertical clustered Gothic shaft ribs
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(-hw + 4, -hh + 10, 4, blk.h - 20);
+        ctx.fillRect(hw - 8, -hh + 10, 4, blk.h - 20);
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(-2, -hh + 8, 4, blk.h - 16);
+        // Carved Gothic stone impost capital & trefoil band
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(-hw - 1, -hh, blk.w + 2, 9);
+        ctx.strokeRect(-hw - 1, -hh, blk.w + 2, 9);
+        ctx.fillRect(-hw - 1, hh - 9, blk.w + 2, 9);
+        ctx.strokeRect(-hw - 1, hh - 9, blk.w + 2, 9);
+      } else {
+        // Chiseled gothic stringcourse cornice with dark pointed arches underneath
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(-hw + 2, -hh + 2, blk.w - 4, 5);
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 1.6;
+        for (let ax = -hw + 14; ax < hw - 14; ax += 24) {
+          ctx.beginPath();
+          ctx.arc(ax + 12, hh - 2, 10, Math.PI, 0);
+          ctx.stroke();
+        }
+      }
+    } else if (style === 'art_deco_gold') {
+      // Sleek Metropolis obsidian-slate & brushed Art-Deco gilded brass architecture!
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = '#090d16';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, blk.w, blk.h, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (blk.h > blk.w) {
+        // Vertical brushed gold pilasters & stepped chevron medallions
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(-hw + 3, -hh + 4, 3.5, blk.h - 8);
+        ctx.fillRect(hw - 6.5, -hh + 4, 3.5, blk.h - 8);
+        ctx.fillStyle = '#fde047';
+        for (let cy = -hh + 18; cy < hh - 12; cy += 28) {
+          ctx.beginPath();
+          ctx.moveTo(0, cy - 5);
+          ctx.lineTo(5, cy);
+          ctx.lineTo(0, cy + 5);
+          ctx.lineTo(-5, cy);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else {
+        // Stepped golden Art-Deco sunburst fascia trim
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(-hw + 2, -hh + 2, blk.w - 4, 4.5);
+        ctx.fillRect(-hw + 2, hh - 6.5, blk.w - 4, 3.5);
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 1.6;
+        for (let sx = -hw + 16; sx < hw - 16; sx += 26) {
+          ctx.beginPath();
+          ctx.moveTo(sx - 8, 3);
+          ctx.lineTo(sx, -3);
+          ctx.lineTo(sx + 8, 3);
+          ctx.stroke();
+        }
+      }
+    } else if (style === 'copper_mansard') {
+      // Rich Parisian verdigris-turquoise oxidized copper mansard decks & gilded cornice brackets!
+      ctx.fillStyle = '#1f7a6e';
+      ctx.strokeStyle = '#0f3d37';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, blk.w, blk.h, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // Sunlit aqua verdigris ridge highlight
+      ctx.fillStyle = 'rgba(153, 246, 228, 0.34)';
+      ctx.fillRect(-hw + 3, -hh + 2, blk.w - 6, 5);
+      // Standing copper seams & gilded trim line
+      ctx.strokeStyle = 'rgba(15, 61, 55, 0.45)';
+      ctx.lineWidth = 1.8;
+      if (blk.w >= blk.h) {
+        for (let sx = -hw + 20; sx < hw - 14; sx += 22) {
+          ctx.beginPath();
+          ctx.moveTo(sx, -hh + 2);
+          ctx.lineTo(sx, hh - 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(-hw + 2, hh - 5, blk.w - 4, 3);
+      } else {
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(-hw + 2, -hh + 3, blk.w - 4, 4);
+        ctx.fillRect(-hw + 2, hh - 7, blk.w - 4, 4);
+      }
     } else if (blk.material === 'glass') {
       ctx.fillStyle = 'rgba(155, 216, 240, 0.72)';
       ctx.strokeStyle = '#25637a';
@@ -4532,6 +5306,12 @@ export class GameRenderer {
         ctx.fillStyle = '#334155';
         ctx.fillRect(-hw - 3, -hh - 3, blk.w + 6, 7);
         ctx.strokeRect(-hw - 3, -hh - 3, blk.w + 6, 7);
+      } else if (!blk.isLandscape && blk.h > blk.w * 2 && blk.h >= 68) {
+        // Subtle architectural stone capital & plinth molding on tall masonry piers
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.25)';
+        ctx.fillRect(-hw + 1, -hh + 1, blk.w - 2, 5);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+        ctx.fillRect(-hw + 1, hh - 6, blk.w - 2, 5);
       }
     } else if (blk.material === 'roof') {
       ctx.fillStyle = TEAM_META[blk.team].roofColor;
@@ -5214,6 +5994,164 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(0, hh - 5, 4.2, 0, Math.PI * 2);
       ctx.fill();
+    } else if (kind === 'firework_stash') {
+      // Vibrant reactive Firework Rocket Stash Crate — bursts into 3 whistling starburst rockets when hit!
+      // Wooden crate box
+      ctx.fillStyle = '#b45309';
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.roundRect(-hw + 1, -2, blk.w - 2, hh + 2, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // Festive magenta & gold hazard stripe across crate front
+      ctx.fillStyle = '#ec4899';
+      ctx.fillRect(-hw + 3, 5, blk.w - 6, 12);
+      ctx.fillStyle = '#fef08a';
+      ctx.font = '800 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('BOOM', 0, 11);
+
+      // 3 protruding colorful striped bottle rockets peeking out the top!
+      const rocketSpecs = [
+        { ox: -9, rot: -0.18, cone: '#ef4444' },
+        { ox: 0, rot: 0, cone: '#ec4899' },
+        { ox: 9, rot: 0.18, cone: '#38bdf8' },
+      ];
+      for (const rk of rocketSpecs) {
+        ctx.save();
+        ctx.translate(rk.ox, -2);
+        ctx.rotate(rk.rot);
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(-4, -15, 8, 15);
+        ctx.strokeRect(-4, -15, 8, 15);
+        ctx.fillStyle = rk.cone;
+        ctx.beginPath();
+        ctx.moveTo(-6, -15);
+        ctx.lineTo(0, -24);
+        ctx.lineTo(6, -15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      // Flickering fuse spark at top
+      const spark = Math.floor(nowSec * 22) % 2 === 0;
+      ctx.fillStyle = spark ? '#fef08a' : '#f43f5e';
+      ctx.beginPath();
+      ctx.arc(2, -hh + 3, spark ? 4.2 : 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kind === 'steam_boiler') {
+      // Riveted burnished copper pressure boiler — hisses & rockets straight up through ceilings when ruptured!
+      const isHot = (blk.boilerFuse ?? 0) > 0 || Boolean(blk.boilerLaunching);
+      if (isHot) {
+        const swell = 1.06 + 0.05 * Math.sin(nowSec * 48);
+        ctx.scale(swell, swell);
+        // Blazing downward rocket steam jet plume!
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.85)';
+        ctx.beginPath();
+        ctx.moveTo(-hw * 0.6, hh - 2);
+        ctx.lineTo(0, hh + 34 + Math.sin(nowSec * 42) * 8);
+        ctx.lineTo(hw * 0.6, hh - 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Copper boiler cylinder
+      ctx.fillStyle = isHot && Math.floor(nowSec * 30) % 2 === 0 ? '#f97316' : '#c2592a';
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.roundRect(-hw + 2, -hh + 6, blk.w - 4, blk.h - 8, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      // Brass pressure bands
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(-hw + 2, -hh + 14, blk.w - 4, 4);
+      ctx.fillRect(-hw + 2, hh - 14, blk.w - 4, 4);
+
+      // Circular white pressure gauge dial with jittering red needle
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, -1, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      const needleA = isHot ? -0.2 + Math.sin(nowSec * 45) * 0.35 : -1.2 + Math.sin(nowSec * 3.5 + blk.x) * 0.25;
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -1);
+      ctx.lineTo(Math.cos(needleA) * 6.5, -1 + Math.sin(needleA) * 6.5);
+      ctx.stroke();
+
+      // Top steam valve pipe & red handwheel
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(-3, -hh, 6, 8);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(-9, -hh, 18, 3.5);
+    } else if (kind === 'chandelier') {
+      // Ornate tiered gilded crystal candelabrum pedestal — shatters in a sparkling shower when broken!
+      const glow = 0.24 + 0.08 * Math.sin(nowSec * 6.2 + blk.x);
+      ctx.fillStyle = `rgba(254, 240, 138, ${glow.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(0, -8, hw + 10, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ornate gilded central pedestal & tripod foot
+      ctx.strokeStyle = '#ca8a04';
+      ctx.fillStyle = '#eab308';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -hh + 10);
+      ctx.lineTo(0, hh - 4);
+      ctx.stroke();
+      ctx.fillRect(-11, hh - 5, 22, 5);
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(-11, hh - 5, 22, 5);
+
+      // Sweeping golden branching arms
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-hw + 5, -6);
+      ctx.quadraticCurveTo(0, 8, hw - 5, -6);
+      ctx.moveTo(-hw * 0.62, -18);
+      ctx.quadraticCurveTo(0, -8, hw * 0.62, -18);
+      ctx.stroke();
+
+      // Sparkling cyan crystal teardrops dangling beneath arms
+      ctx.fillStyle = '#bae6fd';
+      for (const cx of [-hw + 8, -hw * 0.45, 0, hw * 0.45, hw - 8]) {
+        ctx.beginPath();
+        ctx.moveTo(cx, 1);
+        ctx.lineTo(cx + 3, 7);
+        ctx.lineTo(cx, 11);
+        ctx.lineTo(cx - 3, 7);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Flickering golden candle flames along tiers
+      for (const [fx, fy] of [
+        [-hw + 5, -10],
+        [hw - 5, -10],
+        [-hw * 0.62, -22],
+        [0, -hh + 7],
+        [hw * 0.62, -22],
+      ]) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(fx - 1.5, fy + 1, 3, 5);
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.arc(fx, fy - 1, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else if (kind === 'lamp') {
       // Warm glowing standing floor lamp with pleated lampshade!
       ctx.fillStyle = 'rgba(254, 240, 138, 0.34)';
@@ -5500,8 +6438,29 @@ export class GameRenderer {
 
     ctx.restore();
 
+    // Non-rotated Energy Forcefield Shield Bubble (granted by Shield Sky Surprise!)
+    if (nbr.alive && (nbr.shieldHp ?? 0) > 0) {
+      const pulse = 0.5 + 0.5 * Math.sin(nowSec * 5.2 + nbr.index);
+      const r = 34 * (nbr.bodyScale ?? 1);
+      ctx.save();
+      const sGrad = ctx.createRadialGradient(nbr.x, nbr.y - 4, r * 0.25, nbr.x, nbr.y - 4, r);
+      sGrad.addColorStop(0, 'rgba(56, 189, 248, 0.08)');
+      sGrad.addColorStop(0.75, 'rgba(56, 189, 248, 0.24)');
+      sGrad.addColorStop(1, 'rgba(186, 230, 253, 0.52)');
+      ctx.fillStyle = sGrad;
+      ctx.beginPath();
+      ctx.arc(nbr.x, nbr.y - 4, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(125, 211, 252, ${(0.68 + pulse * 0.28).toFixed(2)})`;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(nbr.x, nbr.y - 4, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Non-rotated floating indicator & mini HP bar
-    if (nbr.alive && nbr.hp < nbr.maxHp) {
+    if (nbr.alive && (nbr.hp < nbr.maxHp || (nbr.shieldHp ?? 0) > 0)) {
       const bw = 38;
       const bh = 6;
       const ratio = Math.max(0, nbr.hp / nbr.maxHp);
@@ -5509,6 +6468,11 @@ export class GameRenderer {
       ctx.fillRect(nbr.x - bw / 2, nbr.y - 44, bw, bh);
       ctx.fillStyle = ratio > 0.5 ? '#22c55e' : ratio > 0.25 ? '#f59e0b' : '#ef4444';
       ctx.fillRect(nbr.x - bw / 2 + 1, nbr.y - 43, (bw - 2) * ratio, bh - 2);
+      if ((nbr.shieldHp ?? 0) > 0) {
+        const sRatio = Math.min(1, (nbr.shieldHp ?? 0) / 40);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(nbr.x - bw / 2 + 1, nbr.y - 48, (bw - 2) * sRatio, 3);
+      }
     }
 
     if (isActiveShooter) {
@@ -5528,7 +6492,12 @@ export class GameRenderer {
     }
   }
 
-  private drawAimPreview(ctx: CanvasRenderingContext2D, aim: AimPreview, wind: number): void {
+  private drawAimPreview(
+    ctx: CanvasRenderingContext2D,
+    aim: AimPreview,
+    wind: number,
+    gravityMult = 1
+  ): void {
     const { velocity, powerRatio, valid } = computeSlingshotVelocity(aim.pull, aim.weapon);
     const pullMag = Math.min(MAX_PULL_DISTANCE, Math.hypot(aim.pull.x, aim.pull.y));
     const pullAngle = Math.atan2(aim.pull.y, aim.pull.x);
@@ -5561,7 +6530,8 @@ export class GameRenderer {
     // Trajectory sightline (Crimson Laser Beam for Toddler Sniper; dotted arc for standard weapons)
     if (valid) {
       const steps = 28;
-      const pts = predictTrajectory(aim.origin, velocity, wind, steps, 1 / 42, aim.weapon);
+      const pts = predictTrajectory(aim.origin, velocity, wind, steps, 1 / 42, aim.weapon, gravityMult);
+      const isMoonG = gravityMult < 0.9;
 
       if (aim.weapon === 'sniper' && pts.length > 1) {
         // Glowing crimson sniper laser sightline + end crosshair reticle!
@@ -5598,7 +6568,9 @@ export class GameRenderer {
           const pt = pts[i];
           const alpha = Math.max(0.12, 1 - i / pts.length);
           const radius = Math.max(2.5, 6.2 * alpha);
-          ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.92})`;
+          ctx.fillStyle = isMoonG
+            ? `rgba(216, 180, 254, ${alpha * 0.96})`
+            : `rgba(255, 255, 255, ${alpha * 0.92})`;
           ctx.strokeStyle = `rgba(15, 23, 42, ${alpha * 0.65})`;
           ctx.lineWidth = 1.6;
           ctx.beginPath();
@@ -5742,6 +6714,301 @@ export class GameRenderer {
     ctx.strokeText('MYSTERY', 0, r + 18);
     ctx.fillStyle = '#fef08a';
     ctx.fillText('MYSTERY', 0, r + 18);
+
+    ctx.restore();
+  }
+
+  private drawArenaGadget(
+    ctx: CanvasRenderingContext2D,
+    g: ArenaGadgetState,
+    nowSec: number
+  ): void {
+    const pulse = g.pulseTimer ?? 0;
+    ctx.save();
+    ctx.translate(g.x, g.y);
+
+    if (g.kind === 'portal') {
+      const r = g.radius;
+      const col = g.color;
+      const sec = g.secondaryColor ?? '#ffffff';
+      const spin = nowSec * 3.4 * (g.id.endsWith('_a') ? 1 : -1);
+      const scalePop = 1 + pulse * 0.28;
+      ctx.scale(scalePop, scalePop);
+
+      // Luminous vortex halo
+      const halo = ctx.createRadialGradient(0, 0, r * 0.25, 0, 0, r * 1.75);
+      halo.addColorStop(0, 'rgba(15, 23, 42, 0.85)');
+      halo.addColorStop(0.55, `${col}66`);
+      halo.addColorStop(1, `${col}00`);
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.75, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Deep dark portal event horizon core
+      ctx.fillStyle = '#090d16';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Swirling energy arcs inside the portal ring
+      ctx.save();
+      ctx.rotate(spin);
+      ctx.strokeStyle = sec;
+      ctx.lineWidth = 3.4;
+      for (let i = 0; i < 3; i++) {
+        const a0 = (i * Math.PI * 2) / 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.72, a0, a0 + 1.15);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.6;
+      for (let i = 0; i < 3; i++) {
+        const a0 = (i * Math.PI * 2) / 3 + 0.55;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.42, a0, a0 + 1.0);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.font = '800 11px "Fredoka", "Nunito", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.strokeText('WARP', 0, r + 17);
+      ctx.fillStyle = sec;
+      ctx.fillText('WARP', 0, r + 17);
+    } else if (g.kind === 'bumper') {
+      const r = g.radius;
+      const col = g.color;
+      const sec = g.secondaryColor ?? '#fef08a';
+      const pop = 1 + pulse * 0.34;
+      ctx.scale(pop, pop);
+
+      // Expanding neon bounce flash ring
+      if (pulse > 0.02) {
+        ctx.strokeStyle = sec;
+        ctx.globalAlpha = Math.min(1, pulse * 1.8);
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + (1 - pulse) * 28, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      // Outer glowing pinball bumper ring
+      const glow = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, r * 1.6);
+      glow.addColorStop(0, `${col}77`);
+      glow.addColorStop(1, `${col}00`);
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = col;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner metallic star cap
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.save();
+      ctx.rotate(nowSec * 1.8);
+      ctx.fillStyle = sec;
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = (i * Math.PI) / 5;
+        const rad = i % 2 === 0 ? r * 0.48 : r * 0.22;
+        if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.font = '800 11px "Fredoka", "Nunito", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.strokeText('BOOST', 0, r + 16);
+      ctx.fillStyle = sec;
+      ctx.fillText('BOOST', 0, r + 16);
+    } else if (g.kind === 'jetstream') {
+      const w = g.width ?? 470;
+      const h = g.height ?? 82;
+      const hw = w * 0.5;
+      const hh = h * 0.5;
+      const col = g.color;
+
+      // Translucent aerodynamic wind tunnel corridor
+      const grad = ctx.createLinearGradient(-hw, 0, hw, 0);
+      grad.addColorStop(0, 'rgba(56, 189, 248, 0.05)');
+      grad.addColorStop(0.2, `rgba(56, 189, 248, ${(0.22 + pulse * 0.28).toFixed(2)})`);
+      grad.addColorStop(0.8, `rgba(56, 189, 248, ${(0.22 + pulse * 0.28).toFixed(2)})`);
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0.05)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, w, h, hh);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(186, 230, 253, ${(0.52 + pulse * 0.4).toFixed(2)})`;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([14, 10]);
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, w, h, hh);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Animated bi-directional speed-chevron pulses racing across the wind tunnel!
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.84)';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        const offset = ((nowSec * 170 + i * (w / 6)) % (w - 50)) - hw + 25;
+        ctx.beginPath();
+        ctx.moveTo(offset - 10, -14);
+        ctx.lineTo(offset + 6, 0);
+        ctx.lineTo(offset - 10, 14);
+        ctx.stroke();
+      }
+
+      ctx.font = '800 11px "Fredoka", "Nunito", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.strokeText('TURBO JETSTREAM', 0, hh + 14);
+      ctx.fillStyle = col;
+      ctx.fillText('TURBO JETSTREAM', 0, hh + 14);
+    }
+
+    ctx.restore();
+  }
+
+  private drawSkySurprise(
+    ctx: CanvasRenderingContext2D,
+    s: SkySurpriseState,
+    nowSec: number
+  ): void {
+    const sway = Math.sin(nowSec * 3.1 + s.x * 0.01) * 0.07;
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(sway);
+
+    // Subtle luminous prize aura behind the drifting surprise
+    const aura = ctx.createRadialGradient(0, 6, 10, 0, 6, s.radius * 2.1);
+    aura.addColorStop(0, `${s.color}44`);
+    aura.addColorStop(1, `${s.color}00`);
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 6, s.radius * 2.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (s.kind === 'balloon') {
+      const r = s.radius;
+      // Tether ropes to dangling reward crate
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-12, r * 0.78);
+      ctx.lineTo(-14, r + 14);
+      ctx.moveTo(12, r * 0.78);
+      ctx.lineTo(14, r + 14);
+      ctx.stroke();
+
+      // Warm flickering burner flame below envelope neck
+      ctx.fillStyle = Math.floor(nowSec * 16) % 2 === 0 ? '#fde047' : '#f97316';
+      ctx.beginPath();
+      ctx.arc(0, r * 0.85, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Plump striped Hot-Air Balloon envelope!
+      ctx.fillStyle = s.color;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-12, r * 0.76);
+      ctx.bezierCurveTo(-r * 1.25, r * 0.25, -r * 1.15, -r * 1.05, 0, -r * 1.05);
+      ctx.bezierCurveTo(r * 1.15, -r * 1.05, r * 1.25, r * 0.25, 12, r * 0.76);
+      ctx.closePath();
+      ctx.fill();
+
+      // Contrasting curved vertical balloon gore stripe
+      ctx.save();
+      ctx.clip();
+      ctx.fillStyle = s.accentColor;
+      ctx.beginPath();
+      ctx.ellipse(0, -r * 0.14, r * 0.44, r * 1.05, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.stroke();
+    } else {
+      // Billowing Silk Parachute Canopy + Shroud Lines!
+      const r = s.radius + 4;
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1.8;
+      for (const sx of [-r * 0.88, -r * 0.35, r * 0.35, r * 0.88]) {
+        ctx.beginPath();
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx * 0.35, r + 12);
+        ctx.stroke();
+      }
+      ctx.fillStyle = s.color;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(0, 2, r, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = s.accentColor;
+      ctx.beginPath();
+      ctx.moveTo(0, -r + 2);
+      ctx.arc(0, 2, r, Math.PI * 1.32, Math.PI * 1.68);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Dangling glowing Mystery Reward Crate below balloon/parachute!
+    const crateY = s.radius + 26;
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-24, crateY - 16, 48, 32, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = s.color;
+    ctx.fillRect(-20, crateY - 12, 40, 24);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 10px "Fredoka", "Nunito", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.strokeText(s.label, 0, crateY + 1);
+    ctx.fillText(s.label, 0, crateY + 1);
 
     ctx.restore();
   }
@@ -6337,6 +7604,40 @@ export class GameRenderer {
   }
 
   private drawEffects(ctx: CanvasRenderingContext2D, pool: ParticlePool): void {
+    // Crackling lightning bolts & warp portal energy tethers
+    for (let i = 0; i < pool.bolts.length; i++) {
+      const b = pool.bolts[i];
+      if (!b.active) continue;
+      const alpha = Math.max(0, b.life / b.maxLife);
+      const dx = b.x2 - b.x1;
+      const dy = b.y2 - b.y1;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const nx = -dy / len;
+      const ny = dx / len;
+      const segs = Math.max(5, Math.min(12, Math.round(len / 34)));
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const drawJagged = (width: number, color: string) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        ctx.moveTo(b.x1, b.y1);
+        for (let s = 1; s < segs; s++) {
+          const t = s / segs;
+          const jag = Math.sin(b.seed + s * 13.7 + b.life * 40) * 16;
+          ctx.lineTo(b.x1 + dx * t + nx * jag, b.y1 + dy * t + ny * jag);
+        }
+        ctx.lineTo(b.x2, b.y2);
+        ctx.stroke();
+      };
+      drawJagged(9, b.color);
+      drawJagged(3.4, '#ffffff');
+      ctx.restore();
+    }
+
     // Shockwave rings
     for (let i = 0; i < pool.rings.length; i++) {
       const r = pool.rings[i];

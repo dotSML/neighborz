@@ -57,7 +57,11 @@ export type BlockStyle =
   | 'moss_cliff'
   | 'sandstone_mesa'
   | 'redwood_bark'
-  | 'volcanic_basalt';
+  | 'volcanic_basalt'
+  | 'marble_colonnade'
+  | 'gothic_rib'
+  | 'art_deco_gold'
+  | 'copper_mansard';
 
 export type PropKind =
   | 'plant'
@@ -74,7 +78,10 @@ export type PropKind =
   | 'arcade'
   | 'crystal'
   | 'bell'
-  | 'rolling_boulder';
+  | 'rolling_boulder'
+  | 'firework_stash'
+  | 'steam_boiler'
+  | 'chandelier';
 
 export type HatStyle =
   | 'bun'
@@ -88,6 +95,9 @@ export type HatStyle =
   | 'beret';
 
 export type TemplateMapId =
+  | 'grand_cathedral'
+  | 'hanging_gardens'
+  | 'clockwork_opera'
   | 'treehouse'
   | 'sky_platforms'
   | 'sky_tower'
@@ -232,7 +242,16 @@ export interface ProceduralOrnament {
     | 'mushroom_cap'
     | 'pirate_mast'
     | 'mech_crest'
-    | 'sun_altar';
+    | 'sun_altar'
+    | 'flying_buttress'
+    | 'rose_window'
+    | 'balcony_railing'
+    | 'deco_fin'
+    | 'arch_portico'
+    | 'hanging_waterfall'
+    | 'mansard_dormer'
+    | 'lantern_garland'
+    | 'bell_belfry';
   x: number; // relative to house anchor (auto-mirrored by team dir)
   y: number; // top/base Y relative to GROUND_Y
   supportX: number;
@@ -291,6 +310,8 @@ export interface BlockState {
   fractureSide?: 'start' | 'end';
   stress?: number;
   tntFuse?: number;
+  boilerFuse?: number;
+  boilerLaunching?: boolean;
   boulderActive?: boolean;
 }
 
@@ -328,6 +349,7 @@ export interface NeighborState {
   koTimer: number; // > 0 during KO topple animation
   hitFlash: number; // 0..1
   squash?: number; // -0.3..+0.3 dynamic landing/shockwave squash-and-stretch
+  shieldHp?: number; // > 0 energy forcefield bubble absorbing next hit
 }
 
 export interface ProjectileState {
@@ -367,6 +389,57 @@ export interface MysteryBoxState {
   y: number;
   radius: number;
   reward: MysteryBoxRewardKind;
+}
+
+export type ArenaGadgetKind = 'portal' | 'bumper' | 'jetstream';
+
+export interface ArenaGadgetState {
+  id: string;
+  kind: ArenaGadgetKind;
+  x: number;
+  y: number;
+  radius: number;
+  width?: number;
+  height?: number;
+  angle?: number;
+  pairId?: string;
+  color: string;
+  secondaryColor?: string;
+  pulseTimer?: number;
+}
+
+export type SurpriseRewardKind =
+  | 'wmd_holy'
+  | 'wmd_donkey'
+  | 'wmd_banana'
+  | 'wmd_firework'
+  | 'multishot_split'
+  | 'meteor_shower'
+  | 'shield_bubble'
+  | 'quake_rumble';
+
+export interface SkySurpriseState {
+  id: string;
+  kind: 'balloon' | 'parachute';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  reward: SurpriseRewardKind;
+  color: string;
+  accentColor: string;
+  label: string;
+}
+
+export type AnomalyKind = 'moon_gravity' | 'portal_surge' | 'bumper_frenzy' | 'jetstream_gust';
+
+export interface ActiveAnomalyState {
+  kind: AnomalyKind;
+  name: string;
+  tagline: string;
+  turnsLeft: number;
+  accentColor: string;
 }
 
 export interface ShockwaveState {
@@ -413,6 +486,21 @@ export type SimEventType =
   | 'donkey_smash'
   | 'banana_split'
   | 'mystery_box_pickup'
+  | 'portal_warp'
+  | 'bumper_bounce'
+  | 'jetstream_boost'
+  | 'balloon_pop'
+  | 'wmd_unlock'
+  | 'shield_grant'
+  | 'shield_block'
+  | 'bell_gong'
+  | 'crystal_zap'
+  | 'boiler_launch'
+  | 'firework_stash_burst'
+  | 'meteor_call'
+  | 'quake_rumble'
+  | 'anomaly_start'
+  | 'clone_split'
   | 'damage_text'
   | 'ko'
   | 'turn_change'
@@ -422,6 +510,8 @@ export interface SimEvent {
   type: SimEventType;
   x: number;
   y: number;
+  targetX?: number;
+  targetY?: number;
   vx?: number;
   vy?: number;
   radius?: number;
@@ -462,6 +552,7 @@ export interface HudSnapshot {
     maxHp: number;
     alive: boolean;
     signatureWeapon: WeaponId;
+    shieldHp?: number;
   }>;
   rightNeighbors: Array<{
     id: string;
@@ -470,6 +561,7 @@ export interface HudSnapshot {
     maxHp: number;
     alive: boolean;
     signatureWeapon: WeaponId;
+    shieldHp?: number;
   }>;
   leftIntegrityPct: number;
   rightIntegrityPct: number;
@@ -486,6 +578,8 @@ export interface HudSnapshot {
   mirrorMode: boolean;
   canTriggerAbility: boolean;
   activeProjectileWeapon: WeaponId | null;
+  activeAnomaly?: ActiveAnomalyState | null;
+  pendingSuperWeapon?: Record<TeamId, WeaponId | null>;
   bannerText: string | null;
   stats: MatchStats | null;
 }
@@ -499,6 +593,8 @@ export interface WorldSnapshot {
   projectiles: ProjectileState[];
   shockwaves: ShockwaveState[];
   mysteryBoxes: MysteryBoxState[];
+  arenaGadgets?: ArenaGadgetState[];
+  skySurprises?: SkySurpriseState[];
   aim: AimPreview | null;
   hud: HudSnapshot;
 }

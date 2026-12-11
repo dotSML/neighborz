@@ -1,4 +1,4 @@
-import { Info, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { Info, Pause, RotateCcw, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { TEAM_META, WEAPONS } from '../game/constants';
 import type { GameMode, HudSnapshot, TeamId } from '../game/types';
@@ -41,6 +41,7 @@ export function GameHud({
       (mode === 'online' && localTeam === hud.activeTeam));
 
   const activeWeaponSpec = WEAPONS[hud.selectedWeapon];
+  const isSuperWmdShot = hud.pendingSuperWeapon?.[hud.activeTeam] === hud.selectedWeapon;
   const windDirLabel = Math.abs(hud.wind) < 0.4 ? 'CALM' : hud.wind > 0 ? '→' : '←';
 
   return (
@@ -99,18 +100,31 @@ export function GameHud({
 
             <div className="h-5 xl:h-6 w-px bg-slate-300 shrink-0" aria-hidden="true" />
 
-            {/* Ultra-compact inline signature weapon badge (never blocks playfield!) */}
+            {/* Ultra-compact inline signature weapon badge (gleams gold when armed with a 1-shot W.M.D. Sky Surprise!) */}
             <div
               data-testid="active-weapon-card"
               aria-label={`Active weapon: ${activeWeaponSpec.name} (${hud.activeNeighborName})`}
-              className="flex items-center gap-1 xl:gap-1.5 shrink-0"
+              className={`flex items-center gap-1 xl:gap-1.5 shrink-0 ${
+                isSuperWmdShot
+                  ? 'px-1.5 py-0.5 rounded-lg bg-amber-100 border border-amber-500'
+                  : ''
+              }`}
             >
-              <div className="w-5 h-5 xl:w-7 xl:h-7 rounded-md xl:rounded-lg bg-[#1e293b] flex items-center justify-center shrink-0">
+              <div
+                className={`w-5 h-5 xl:w-7 xl:h-7 rounded-md xl:rounded-lg flex items-center justify-center shrink-0 ${
+                  isSuperWmdShot ? 'bg-amber-500' : 'bg-[#1e293b]'
+                }`}
+              >
                 <WeaponIcon weapon={hud.selectedWeapon} className="w-3.5 h-3.5 xl:w-5 xl:h-5 shrink-0" />
               </div>
               <span className="font-display text-[11px] xl:text-sm font-extrabold text-slate-900 leading-tight whitespace-nowrap">
                 {activeWeaponSpec.name}
               </span>
+              {isSuperWmdShot && (
+                <span className="px-1 py-0.5 rounded bg-amber-500 text-[#0f172a] font-mono-num text-[8px] xl:text-[9px] font-black tracking-tight leading-none">
+                  W.M.D.
+                </span>
+              )}
               <button
                 type="button"
                 tabIndex={-1}
@@ -157,6 +171,20 @@ export function GameHud({
               </span>
             </div>
           </div>
+
+          {/* Compact Active Neighborhood Anomaly Pill (Moon Gravity / Warp Portals / Pinball Sky / Jetstream) */}
+          {hud.activeAnomaly && (
+            <div
+              data-testid="active-anomaly-pill"
+              title={hud.activeAnomaly.tagline}
+              className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#0f172a]/90 text-white border-2 shadow-sm text-[10px] xl:text-xs font-extrabold tracking-wide whitespace-nowrap"
+              style={{ borderColor: hud.activeAnomaly.accentColor }}
+            >
+              <Sparkles className="w-3 h-3 shrink-0" style={{ color: hud.activeAnomaly.accentColor }} />
+              <span>{hud.activeAnomaly.name}</span>
+              <span className="font-mono-num opacity-80">· {hud.activeAnomaly.turnsLeft}T</span>
+            </div>
+          )}
 
           {/* Optional on-demand weapon tip popover — hidden by default */}
           {showWeaponTip && (

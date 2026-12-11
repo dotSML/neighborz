@@ -34,7 +34,7 @@ import type {
   WorldSnapshot,
 } from './game/types';
 
-const STORAGE_KEY_MAP_SETTINGS = 'neighbourhood_map_settings_v4';
+const STORAGE_KEY_MAP_SETTINGS = 'neighbourhood_map_settings_v5';
 
 function loadSavedMapSettings(): {
   worldMode: WorldMode;
@@ -107,8 +107,11 @@ function hudSignature(h: HudSnapshot): string {
     h.canTriggerAbility ? 1 : 0,
     h.activeProjectileWeapon ?? '',
     h.bannerText ?? '',
-    h.leftNeighbors.map((n) => `${n.hp}:${n.alive ? 1 : 0}`).join(','),
-    h.rightNeighbors.map((n) => `${n.hp}:${n.alive ? 1 : 0}`).join(','),
+    h.activeAnomaly ? `${h.activeAnomaly.kind}:${h.activeAnomaly.turnsLeft}` : '',
+    h.pendingSuperWeapon?.left ?? '',
+    h.pendingSuperWeapon?.right ?? '',
+    h.leftNeighbors.map((n) => `${n.hp}:${n.shieldHp ?? 0}:${n.alive ? 1 : 0}`).join(','),
+    h.rightNeighbors.map((n) => `${n.hp}:${n.shieldHp ?? 0}:${n.alive ? 1 : 0}`).join(','),
     Object.values(h.ammo[h.activeTeam]).join(','),
     h.stats ? h.stats.winner : '',
   ].join('|');
@@ -252,8 +255,16 @@ export default function App() {
         renderer.addTrauma(0.24);
       } else if (evt.type === 'boulder_crush' || evt.type === 'sniper_pierce') {
         renderer.addTrauma(0.2);
-      } else if (evt.type === 'mystery_box_pickup') {
-        renderer.addTrauma(0.18);
+      } else if (evt.type === 'mystery_box_pickup' || evt.type === 'balloon_pop' || evt.type === 'wmd_unlock') {
+        renderer.addTrauma(0.2);
+      } else if (evt.type === 'portal_warp' || evt.type === 'bumper_bounce' || evt.type === 'crystal_zap') {
+        renderer.addTrauma(0.22);
+        hitstopRef.current = Math.max(hitstopRef.current, 0.016);
+      } else if (evt.type === 'bell_gong' || evt.type === 'quake_rumble') {
+        renderer.addTrauma(0.42);
+        hitstopRef.current = Math.max(hitstopRef.current, 0.025);
+      } else if (evt.type === 'boiler_launch' || evt.type === 'firework_stash_burst' || evt.type === 'meteor_call') {
+        renderer.addTrauma(0.28);
       } else if (evt.type === 'debris_dust' || evt.type === 'impact_clack') {
         renderer.addTrauma(Math.min(0.14, 0.05 + (evt.intensity ?? 0.5) * 0.07));
       }

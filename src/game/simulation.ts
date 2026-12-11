@@ -16,6 +16,8 @@ import {
 import { getHouseBlueprint, getHouseMapSpec, getNeighborBlueprints, HOUSE_MAP_ORDER } from './houseBlueprints.ts';
 import { buildLandscapeFeatureBlocks, createSeededRng } from './proceduralWorld.ts';
 import {
+  ANOMALY_CATALOG,
+  SURPRISE_REWARD_META,
   calculateExplosionEffect,
   calculateImpactDamage,
   calculateNeighborImpactDamage,
@@ -25,21 +27,29 @@ import {
   computeAiPull,
   computeBeamFracture,
   computeBlastOcclusionFactor,
+  computeBumperBounce,
   computeJointStrain,
   computeMagnusForce,
+  computePortalExit,
   computeShockwaveStep,
   computeSlingshotVelocity,
+  createSkySurprise,
   evaluateVictory,
+  generateArenaGadgets,
   generateMysteryBoxLayout,
   getCatacowBounceBlast,
   nextWindValue,
+  pickNeighborhoodAnomaly,
   raycastSegmentAgainstOBB,
   resolveMatchWorldConfig,
   sanitizeEnabledMaps,
   type BlastOccluder,
 } from './rules.ts';
 import type {
+  ActiveAnomalyState,
   AimPreview,
+  AnomalyKind,
+  ArenaGadgetState,
   BlockMaterial,
   BlockState,
   BlockStyle,
@@ -56,6 +66,7 @@ import type {
   PropKind,
   ShockwaveState,
   SimEvent,
+  SkySurpriseState,
   TeamId,
   TemplateMapId,
   TurnPhase,
@@ -94,6 +105,9 @@ interface BlockEntity {
   restY: number;
   wasDisturbed?: boolean;
   tntFuse?: number;
+  boilerFuse?: number;
+  boilerLaunching?: boolean;
+  boilerFlightTime?: number;
   boulderActive?: boolean;
   boulderRestX?: number;
   boulderRestY?: number;
@@ -163,6 +177,7 @@ interface NeighborEntity {
   bodyScale: number;
   hp: number;
   maxHp: number;
+  shieldHp: number;
   alive: boolean;
   koTimer: number;
   hitFlash: number;
@@ -229,6 +244,16 @@ export class NeighborhoodSimulation {
   private projectiles = new Map<string, ProjectileEntity>();
   private shockwaves: ActiveShockwave[] = [];
   private mysteryBoxes = new Map<string, MysteryBoxState>();
+  private arenaGadgets: ArenaGadgetState[] = [];
+  private skySurprises: SkySurpriseState[] = [];
+  private skyBaseY = new Map<string, number>();
+  private activeAnomaly: ActiveAnomalyState | null = null;
+  private lastAnomalyKind: AnomalyKind | null = null;
+  private pendingSuperWeapon: Record<TeamId, WeaponId | null> = { left: null, right: null };
+  private matchRng: () => number = Math.random;
+  private landscapeClearY = 0;
+  private projGadgetCooldown = new Map<string, number>();
+  private projJetstreamCooldown = new Map<string, number>();
   private bodyLookup = new Map<
     number,
     { kind: 'block' | 'neighbor' | 'projectile' | 'debris' | 'ground'; id: string }
@@ -350,6 +375,16 @@ export class NeighborhoodSimulation {
     this.projectiles.clear();
     this.shockwaves = [];
     this.mysteryBoxes.clear();
+    this.arenaGadgets = [];
+    this.skySurprises = [];
+    this.skyBaseY.clear();
+    this.activeAnomaly = null;
+    this.lastAnomalyKind = null;
+    this.pendingSuperWeapon = { left: null, right: null };
+    this.matchRng = matchRng;
+    this.landscapeClearY = 0;
+    this.projGadgetCooldown.clear();
+    this.projJetstreamCooldown.clear();
     this.bodyLookup.clear();
     this.prevPos.clear();
     this.pendingEvents = [];
@@ -398,6 +433,7 @@ export class NeighborhoodSimulation {
 
     // Spawn natural center-valley landscape features (mountains, canyon bridges, volcanoes, glaciers, giant redwoods, floating rock isles!)
     const landscapeClearY = this.spawnLandscapeFeature();
+    this.landscapeClearY = landscapeClearY;
 
     // Spawn stationary Mystery Boxes ONCE at match start in a fresh varied street formation
     // (fixed once spawned: zero movement/bobbing, automatically cleared above natural valley terrain)
@@ -406,6 +442,14 @@ export class NeighborhoodSimulation {
       for (const box of boxes) {
         this.mysteryBoxes.set(box.id, box);
       }
+
+      // Interactive mid-valley Arena Gadgets (linked warp portals, ricochet bumpers, jetstream wind tunnels!)
+      this.arenaGadgets = generateArenaGadgets(matchRng, landscapeClearY, boxes);
+
+      // Initial drifting Hot-Air Mystery Balloon carrying wild W.M.D. & team surprise rewards!
+      const initBalloon = createSkySurprise(matchRng, `sky_${this.nextEntityUid++}`, 'balloon', landscapeClearY);
+      this.skySurprises.push(initBalloon);
+      this.skyBaseY.set(initBalloon.id, initBalloon.y);
     }
 
     // Record baseline house integrity HP
@@ -719,6 +763,7 @@ export class NeighborhoodSimulation {
         bodyScale,
         hp: neighborMaxHp,
         maxHp: neighborMaxHp,
+        shieldHp: 0,
         alive: true,
         koTimer: 0,
         hitFlash: 0,
@@ -1614,6 +1659,7 @@ export class NeighborhoodSimulation {
   private damageBlock(blk: BlockEntity, amount: number, impactPoint?: Vec2): void {
     if (blk.isStatic || amount <= 0 || !this.blocks.has(blk.id)) return;
     if (blk.tntFuse !== undefined && blk.tntFuse > 0) return; // Already sizzling toward detonation!
+    if ((blk.boilerFuse !== undefined && blk.boilerFuse > 0) || blk.boilerLaunching) return; // Already pressurizing/launching!
     blk.hp -= amount;
     if (blk.hp > 0) return;
 
@@ -1621,6 +1667,7 @@ export class NeighborhoodSimulation {
     const pos = { x: blk.body.position.x, y: blk.body.position.y };
     const hitPt = impactPoint ?? pos;
     const isTnt = blk.propKind === 'tnt';
+    const isBoiler = blk.propKind === 'steam_boiler';
 
     // STAGGERED TNT CHAIN-REACTION IGNITION:
     // Instead of popping on the exact same millisecond, ignite a sizzling 0.09-0.14s fuse for dramatic chain cascades!
@@ -1637,6 +1684,26 @@ export class NeighborhoodSimulation {
         y: pos.y - blk.h * 0.4,
         intensity: 1.0,
         color: '#facc15',
+      });
+      return;
+    }
+
+    // PRESSURIZED STEAM BOILER LAUNCH:
+    // Hisses & shudders for 0.18s, then rockets straight up through upper floors before popping!
+    if (isBoiler && this.settleGrace <= 0 && !this.config.ambientPreview) {
+      blk.hp = 1;
+      blk.boilerFuse = 0.18;
+      Matter.Body.setVelocity(blk.body, {
+        x: blk.body.velocity.x * 0.3,
+        y: -1.8,
+      });
+      this.pushEvent({
+        type: 'boiler_launch',
+        x: pos.x,
+        y: pos.y - blk.h * 0.4,
+        intensity: 1.05,
+        text: 'STEAM BOILER!',
+        color: '#38bdf8',
       });
       return;
     }
@@ -1723,6 +1790,8 @@ export class NeighborhoodSimulation {
       }
     }
 
+    const destroyedPropKind = blk.propKind;
+    const destroyedTeam = blk.team;
     this.spawnBlockDebris(blk, hitPt);
     this.removeBlock(blk.id);
 
@@ -1738,13 +1807,207 @@ export class NeighborhoodSimulation {
       y: pos.y,
       intensity: 0.85,
     });
+
+    // Reactive Architectural House Surprises!
+    if (this.settleGrace <= 0 && !this.config.ambientPreview && destroyedPropKind) {
+      if (destroyedPropKind === 'firework_stash') {
+        this.pushEvent({
+          type: 'firework_stash_burst',
+          x: pos.x,
+          y: pos.y,
+          intensity: 1.25,
+          text: 'FIREWORK STASH!',
+          color: '#f472b6',
+        });
+        const angles = [-2.2, -1.57, -0.94];
+        angles.forEach((a, idx) => {
+          const spd = 15.5 + (idx === 1 ? 2.5 : 0);
+          const rocket = this.spawnProjectile(
+            'firework',
+            this.activeTeam,
+            { x: pos.x + Math.cos(a) * 18, y: pos.y + Math.sin(a) * 18 - 10 },
+            { x: Math.cos(a) * spd, y: Math.sin(a) * spd },
+            true,
+            true
+          );
+          rocket.fuseRemaining = 0.68 + idx * 0.14;
+          rocket.variant = 'mini';
+        });
+      } else if (destroyedPropKind === 'bell') {
+        this.triggerBellGong(pos);
+      } else if (destroyedPropKind === 'crystal') {
+        this.triggerCrystalChainLightning(pos, destroyedTeam);
+      } else if (destroyedPropKind === 'chandelier') {
+        this.pushEvent({
+          type: 'shatter',
+          x: pos.x,
+          y: pos.y,
+          intensity: 1.25,
+          text: 'CHANDELIER CRASH!',
+          color: '#fef08a',
+        });
+        for (const nbr of this.neighbors.values()) {
+          if (!nbr.alive) continue;
+          const dx = Math.abs(nbr.body.position.x - pos.x);
+          const dy = nbr.body.position.y - pos.y;
+          if (dx < 92 && dy >= -22 && dy < 180) {
+            this.damageNeighbor(nbr.id, 24, 'SHATTER!');
+          }
+        }
+      }
+    }
+  }
+
+  private triggerBellGong(origin: Vec2): void {
+    const gongRadius = 205;
+    this.pushEvent({
+      type: 'bell_gong',
+      x: origin.x,
+      y: origin.y,
+      radius: gongRadius,
+      intensity: 1.25,
+      text: 'CATHEDRAL GONG!',
+      color: '#facc15',
+    });
+
+    for (const blk of Array.from(this.blocks.values())) {
+      if (blk.isStatic || !this.blocks.has(blk.id)) continue;
+      const dx = blk.body.position.x - origin.x;
+      const dy = blk.body.position.y - origin.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > gongRadius || dist < 1) continue;
+      const falloff = 1 - dist / gongRadius;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      if (blk.propKind === 'rolling_boulder' && !blk.boulderActive) {
+        this.awakenRollingBoulder(blk);
+      }
+      const rattle = 0.11 * falloff * Math.min(2.4, blk.body.mass * 0.18);
+      Matter.Body.applyForce(blk.body, blk.body.position, {
+        x: nx * rattle,
+        y: (ny - 0.18) * rattle,
+      });
+      if (blk.material === 'glass') {
+        this.damageBlock(blk, Math.round(48 * falloff + 18), origin);
+      } else if (blk.propKind === 'tnt' || blk.propKind === 'firework_stash') {
+        this.damageBlock(blk, Math.round(30 * falloff + 12), origin);
+      }
+    }
+
+    for (const nbr of this.neighbors.values()) {
+      if (!nbr.alive) continue;
+      const dx = nbr.body.position.x - origin.x;
+      const dy = nbr.body.position.y - origin.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > gongRadius) continue;
+      const falloff = 1 - dist / gongRadius;
+      const pushDir = dx >= 0 ? 1 : -1;
+      nbr.tiltVel += pushDir * (7.5 * falloff + 2.2);
+      nbr.squash = Math.min(0.3, nbr.squash + 0.18 * falloff);
+      Matter.Body.applyForce(nbr.body, nbr.body.position, {
+        x: pushDir * 0.085 * falloff,
+        y: -0.055 * falloff,
+      });
+      const dmg = Math.round(16 * falloff + 6);
+      this.damageNeighbor(nbr.id, dmg, 'GONG!');
+    }
+  }
+
+  private triggerCrystalChainLightning(origin: Vec2, crystalTeam: TeamId): void {
+    const zapRange = 285;
+    let zappedAny = false;
+    let arcsLeft = 3;
+
+    // Prioritize nearby alive neighbors first (especially defenders of the crystal's house)
+    const nearbyNeighbors = Array.from(this.neighbors.values())
+      .filter((n) => n.alive)
+      .map((n) => ({
+        nbr: n,
+        dist: Math.hypot(n.body.position.x - origin.x, n.body.position.y - origin.y),
+      }))
+      .filter((item) => item.dist <= zapRange)
+      .sort((a, b) => (a.nbr.team === crystalTeam ? -40 : 0) + a.dist - ((b.nbr.team === crystalTeam ? -40 : 0) + b.dist));
+
+    for (const item of nearbyNeighbors) {
+      if (arcsLeft <= 0) break;
+      arcsLeft -= 1;
+      zappedAny = true;
+      this.pushEvent({
+        type: 'crystal_zap',
+        x: origin.x,
+        y: origin.y,
+        targetX: item.nbr.body.position.x,
+        targetY: item.nbr.body.position.y - 10,
+        intensity: 1.15,
+        text: 'CHAIN ZAP!',
+        color: '#38bdf8',
+      });
+      this.damageNeighbor(item.nbr.id, 18, 'ZAPPED!');
+    }
+
+    // Arc remaining bolts into nearby glass panes or explosive props!
+    if (arcsLeft > 0) {
+      const glassOrProps = Array.from(this.blocks.values())
+        .filter((b) => !b.isStatic && (b.material === 'glass' || b.propKind === 'tnt' || b.propKind === 'firework_stash'))
+        .map((b) => ({
+          blk: b,
+          dist: Math.hypot(b.body.position.x - origin.x, b.body.position.y - origin.y),
+        }))
+        .filter((item) => item.dist <= zapRange && item.dist > 8)
+        .sort((a, b) => a.dist - b.dist);
+
+      for (const item of glassOrProps) {
+        if (arcsLeft <= 0 || !this.blocks.has(item.blk.id)) break;
+        arcsLeft -= 1;
+        zappedAny = true;
+        this.pushEvent({
+          type: 'crystal_zap',
+          x: origin.x,
+          y: origin.y,
+          targetX: item.blk.body.position.x,
+          targetY: item.blk.body.position.y,
+          intensity: 0.95,
+          color: '#38bdf8',
+        });
+        this.damageBlock(item.blk, 65, origin);
+      }
+    }
+
+    if (!zappedAny) {
+      this.pushEvent({
+        type: 'crystal_zap',
+        x: origin.x,
+        y: origin.y,
+        intensity: 0.9,
+        text: 'ARCANE SPARK!',
+        color: '#38bdf8',
+      });
+    }
   }
 
   private damageNeighbor(neighborId: string, amount: number, label?: string): void {
     const nbr = this.neighbors.get(neighborId);
     if (!nbr || !nbr.alive || amount <= 0) return;
 
-    const clamped = Math.min(nbr.hp, Math.round(amount));
+    let incoming = Math.round(amount);
+    if (nbr.shieldHp > 0 && label !== 'RING OUT!') {
+      const blocked = Math.min(nbr.shieldHp, incoming);
+      nbr.shieldHp -= blocked;
+      incoming -= blocked;
+      nbr.hitFlash = Math.max(nbr.hitFlash, 0.55);
+      this.pushEvent({
+        type: 'shield_block',
+        x: nbr.body.position.x,
+        y: nbr.body.position.y - 24,
+        team: nbr.team,
+        intensity: nbr.shieldHp === 0 ? 1.15 : 0.85,
+        text: nbr.shieldHp === 0 ? 'SHIELD BROKEN!' : `SHIELD -${blocked}`,
+        color: '#38bdf8',
+      });
+      if (incoming <= 0) return;
+    }
+
+    const clamped = Math.min(nbr.hp, incoming);
     nbr.hp -= clamped;
     nbr.hitFlash = 1.0;
     nbr.squash = Math.min(0.3, nbr.squash + 0.14);
@@ -2287,8 +2550,14 @@ export class NeighborhoodSimulation {
     this.teamShooterCursor[team] = (cursor + 1) % alive.length;
     this.activeNeighborId = chosen.id;
 
-    // Strictly lock weapon to this neighbor's unique signature weapon (no weapon switching)
-    this.selectedWeapon = chosen.signatureWeapon;
+    // Strictly lock weapon to this neighbor's unique signature weapon,
+    // UNLESS this team unlocked a 1-shot W.M.D. Super-Weapon from a Sky Surprise crate!
+    const superWep = this.pendingSuperWeapon[team];
+    if (superWep && this.hasAmmo(team, superWep)) {
+      this.selectedWeapon = superWep;
+    } else {
+      this.selectedWeapon = chosen.signatureWeapon;
+    }
   }
 
   public hasAmmo(team: TeamId, weapon: WeaponId): boolean {
@@ -2314,11 +2583,12 @@ export class NeighborhoodSimulation {
   public selectWeapon(team: TeamId, weapon: WeaponId): boolean {
     if (this.phase !== 'aiming' || team !== this.activeTeam) return false;
     const active = this.neighbors.get(this.activeNeighborId);
-    // Each neighbor is strictly locked to their own signature weapon (no choice)
-    if (!active || weapon !== active.signatureWeapon) return false;
-    this.selectedWeapon = active.signatureWeapon;
+    const allowedSuper = this.pendingSuperWeapon[team];
+    // Each neighbor is strictly locked to their own signature weapon (or an earned 1-shot W.M.D. crate!)
+    if (!active || (weapon !== active.signatureWeapon && weapon !== allowedSuper)) return false;
+    this.selectedWeapon = weapon;
     if (this.aimPreview && this.aimPreview.team === team) {
-      this.aimPreview.weapon = active.signatureWeapon;
+      this.aimPreview.weapon = weapon;
     }
     return true;
   }
@@ -2356,6 +2626,9 @@ export class NeighborhoodSimulation {
 
     if (this.ammo[team][chosenWeapon] > 0) {
       this.ammo[team][chosenWeapon] -= 1;
+    }
+    if (this.pendingSuperWeapon[team] && chosenWeapon === this.pendingSuperWeapon[team]) {
+      this.pendingSuperWeapon[team] = null;
     }
     this.shotsFired[team] += 1;
     this.currentTurnScoredHit = false;
@@ -2530,6 +2803,335 @@ export class NeighborhoodSimulation {
     }
   }
 
+  private distancePointToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-5) return Math.hypot(px - bx, py - by);
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+  }
+
+  private stepSkySurprises(): void {
+    if (this.skySurprises.length === 0) return;
+    const minHoverY = Math.min(GROUND_Y - 150, GROUND_Y + this.landscapeClearY - 125);
+    const minX = 1480;
+    const maxX = WORLD_WIDTH - 1480;
+    for (let idx = 0; idx < this.skySurprises.length; idx++) {
+      const s = this.skySurprises[idx];
+      const baseY = this.skyBaseY.get(s.id) ?? s.y;
+      const phase = this.simTime * (s.kind === 'balloon' ? 2.1 : 3.0) + idx * 1.7;
+      if (s.kind === 'balloon') {
+        s.x += s.vx * FIXED_DT;
+        if (s.x < minX) {
+          s.x = minX;
+          s.vx = Math.abs(s.vx);
+        } else if (s.x > maxX) {
+          s.x = maxX;
+          s.vx = -Math.abs(s.vx);
+        }
+        s.y = baseY + Math.sin(phase) * 26;
+      } else {
+        s.x += (s.vx + Math.sin(phase) * 24) * FIXED_DT;
+        if (s.x < minX) {
+          s.x = minX;
+          s.vx = Math.abs(s.vx);
+        } else if (s.x > maxX) {
+          s.x = maxX;
+          s.vx = -Math.abs(s.vx);
+        }
+        if (s.y < minHoverY) {
+          s.y = Math.min(minHoverY, s.y + s.vy * FIXED_DT);
+          this.skyBaseY.set(s.id, s.y);
+        } else {
+          s.y = minHoverY + Math.sin(phase * 0.8) * 14;
+        }
+      }
+    }
+  }
+
+  private checkSkySurprisePickups(): void {
+    if (this.skySurprises.length === 0 || this.projectiles.size === 0) return;
+    for (const proj of Array.from(this.projectiles.values())) {
+      if (proj.detonated || proj.isMini) continue;
+      const p1 = proj.body.position;
+      const prev = this.prevPos.get(proj.id);
+      const p0 = prev ? { x: prev.x, y: prev.y } : p1;
+
+      for (let i = this.skySurprises.length - 1; i >= 0; i--) {
+        const s = this.skySurprises[i];
+        const balloonDist = this.distancePointToSegment(s.x, s.y, p0.x, p0.y, p1.x, p1.y);
+        const crateDist = this.distancePointToSegment(s.x, s.y + 38, p0.x, p0.y, p1.x, p1.y);
+        if (balloonDist <= s.radius + proj.radius + 14 || crateDist <= 28 + proj.radius) {
+          this.skySurprises.splice(i, 1);
+          this.skyBaseY.delete(s.id);
+          this.applySkySurpriseReward(s, proj);
+        }
+      }
+    }
+  }
+
+  private applySkySurpriseReward(s: SkySurpriseState, proj: ProjectileEntity): void {
+    const meta = SURPRISE_REWARD_META[s.reward];
+    this.pushEvent({
+      type: 'balloon_pop',
+      x: s.x,
+      y: s.y,
+      team: proj.team,
+      intensity: 1.15,
+      text: meta.banner,
+      color: meta.color,
+    });
+
+    if (meta.wmdWeapon) {
+      const wmd = meta.wmdWeapon;
+      this.pendingSuperWeapon[proj.team] = wmd;
+      if (this.ammo[proj.team][wmd] >= 0) {
+        this.ammo[proj.team][wmd] = Math.max(1, this.ammo[proj.team][wmd]);
+      }
+      this.pushEvent({
+        type: 'wmd_unlock',
+        x: s.x,
+        y: s.y - 26,
+        team: proj.team,
+        weapon: wmd,
+        intensity: 1.35,
+        text: `NEXT TURN: ${WEAPONS[wmd].name.toUpperCase()}!`,
+        color: meta.color,
+      });
+      return;
+    }
+
+    if (s.reward === 'multishot_split') {
+      const pos = proj.body.position;
+      const vel = proj.body.velocity;
+      const spd = Math.max(14, Math.hypot(vel.x, vel.y));
+      const baseAngle = Math.atan2(vel.y, vel.x);
+      const cloneWeapon: WeaponId = proj.variant === 'donkey' ? 'cannon' : proj.weapon;
+      for (const offset of [-0.19, 0.19]) {
+        const a = baseAngle + offset;
+        const clone = this.spawnProjectile(
+          cloneWeapon,
+          proj.team,
+          { x: pos.x + Math.cos(a) * 18, y: pos.y + Math.sin(a) * 18 },
+          { x: Math.cos(a) * spd, y: Math.sin(a) * spd },
+          true,
+          true
+        );
+        clone.boosted = proj.boosted;
+      }
+      this.pushEvent({
+        type: 'clone_split',
+        x: pos.x,
+        y: pos.y,
+        team: proj.team,
+        weapon: proj.weapon,
+        intensity: 1.25,
+        text: 'TRIPLE CLONE!',
+        color: meta.color,
+      });
+      return;
+    }
+
+    if (s.reward === 'meteor_shower') {
+      const enemyHouseX = proj.team === 'left' ? RIGHT_HOUSE_X : LEFT_HOUSE_X;
+      const driftVx = proj.team === 'left' ? 2.1 : -2.1;
+      const offsets = [-200, 0, 200];
+      offsets.forEach((dx, idx) => {
+        const mx = Math.max(180, Math.min(WORLD_WIDTH - 180, enemyHouseX + dx + (this.matchRng() - 0.5) * 60));
+        const my = -75 - idx * 55;
+        const meteor = this.spawnProjectile(
+          'cannon',
+          proj.team,
+          { x: mx, y: my },
+          { x: driftVx, y: 16.5 + idx * 1.1 },
+          true,
+          true
+        );
+        meteor.boosted = true;
+        meteor.fuseRemaining = 5.0;
+      });
+      this.pushEvent({
+        type: 'meteor_call',
+        x: enemyHouseX,
+        y: 90,
+        team: proj.team,
+        intensity: 1.35,
+        text: 'METEOR SHOWER!',
+        color: meta.color,
+      });
+      return;
+    }
+
+    if (s.reward === 'shield_bubble') {
+      const allies = Array.from(this.neighbors.values())
+        .filter((n) => n.team === proj.team && n.alive)
+        .sort((a, b) => a.hp + a.shieldHp - (b.hp + b.shieldHp));
+      if (allies.length > 0) {
+        const chosen = allies[0];
+        chosen.shieldHp = Math.max(chosen.shieldHp, 40);
+        this.pushEvent({
+          type: 'shield_grant',
+          x: chosen.body.position.x,
+          y: chosen.body.position.y - 24,
+          team: proj.team,
+          intensity: 1.2,
+          text: `${chosen.name}: SHIELD!`,
+          color: meta.color,
+        });
+      }
+      return;
+    }
+
+    if (s.reward === 'quake_rumble') {
+      const enemyTeam: TeamId = proj.team === 'left' ? 'right' : 'left';
+      const enemyHouseX = enemyTeam === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X;
+      this.pushEvent({
+        type: 'quake_rumble',
+        x: enemyHouseX,
+        y: GROUND_Y - 120,
+        team: proj.team,
+        intensity: 1.35,
+        text: 'FOUNDATION QUAKE!',
+        color: meta.color,
+      });
+      for (const blk of Array.from(this.blocks.values())) {
+        if (blk.team !== enemyTeam || blk.isStatic || blk.isLandscape) continue;
+        if (blk.propKind === 'rolling_boulder' && !blk.boulderActive) {
+          this.awakenRollingBoulder(blk);
+          continue;
+        }
+        const joltX = (this.matchRng() - 0.5) * 0.08 * Math.min(2.6, blk.body.mass * 0.16);
+        const joltY = -0.055 * Math.min(2.6, blk.body.mass * 0.16);
+        Matter.Body.applyForce(blk.body, blk.body.position, { x: joltX, y: joltY });
+        if (blk.material === 'glass' || blk.hp < blk.maxHp * 0.65) {
+          this.damageBlock(blk, 18, { x: blk.body.position.x, y: blk.body.position.y });
+        }
+      }
+      for (const nbr of this.neighbors.values()) {
+        if (nbr.team !== enemyTeam || !nbr.alive) continue;
+        nbr.tiltVel += (this.matchRng() > 0.5 ? 1 : -1) * 6.5;
+        nbr.squash = Math.min(0.3, nbr.squash + 0.18);
+      }
+    }
+  }
+
+  private checkArenaGadgets(): void {
+    for (const g of this.arenaGadgets) {
+      if ((g.pulseTimer ?? 0) > 0) {
+        g.pulseTimer = Math.max(0, (g.pulseTimer ?? 0) - FIXED_DT);
+      }
+    }
+    for (const [id, cd] of this.projGadgetCooldown) {
+      const next = cd - FIXED_DT;
+      if (next <= 0 || !this.projectiles.has(id)) this.projGadgetCooldown.delete(id);
+      else this.projGadgetCooldown.set(id, next);
+    }
+    for (const [id, cd] of this.projJetstreamCooldown) {
+      const next = cd - FIXED_DT;
+      if (next <= 0 || !this.projectiles.has(id)) this.projJetstreamCooldown.delete(id);
+      else this.projJetstreamCooldown.set(id, next);
+    }
+
+    if (this.arenaGadgets.length === 0 || this.projectiles.size === 0) return;
+
+    for (const proj of Array.from(this.projectiles.values())) {
+      if (proj.detonated || proj.variant === 'donkey') continue;
+      const p1 = proj.body.position;
+      const prev = this.prevPos.get(proj.id);
+      const p0 = prev ? { x: prev.x, y: prev.y } : p1;
+      const vel = proj.body.velocity;
+
+      // 1. Jetstream wind corridors continuously turbo-boost shots flying through!
+      for (const g of this.arenaGadgets) {
+        if (g.kind !== 'jetstream') continue;
+        const halfW = (g.width ?? 470) * 0.5;
+        const halfH = (g.height ?? 82) * 0.5;
+        if (Math.abs(p1.x - g.x) <= halfW && Math.abs(p1.y - g.y) <= halfH) {
+          const dirX = Math.abs(vel.x) > 0.8 ? Math.sign(vel.x) : proj.team === 'left' ? 1 : -1;
+          const nextVx = Math.max(-29, Math.min(29, vel.x + dirX * 0.44));
+          const nextVy = vel.y * 0.96;
+          Matter.Body.setVelocity(proj.body, { x: nextVx, y: nextVy });
+          proj.boosted = true;
+          g.pulseTimer = Math.max(g.pulseTimer ?? 0, 0.25);
+          if ((this.projJetstreamCooldown.get(proj.id) ?? 0) <= 0) {
+            this.projJetstreamCooldown.set(proj.id, 0.45);
+            this.pushEvent({
+              type: 'jetstream_boost',
+              x: p1.x,
+              y: p1.y,
+              vx: nextVx,
+              vy: nextVy,
+              intensity: 1.0,
+              text: 'JETSTREAM!',
+              color: g.color,
+            });
+          }
+        }
+      }
+
+      if ((this.projGadgetCooldown.get(proj.id) ?? 0) > 0) continue;
+
+      // 2. Linked Sky Warp Portals & Pinball Ricochet Bumpers
+      for (const g of this.arenaGadgets) {
+        if (g.kind === 'portal' && g.pairId) {
+          const dist = this.distancePointToSegment(g.x, g.y, p0.x, p0.y, p1.x, p1.y);
+          if (dist <= g.radius + proj.radius * 0.65) {
+            const partner = this.arenaGadgets.find((o) => o.id === g.pairId);
+            if (!partner) continue;
+            const exit = computePortalExit({ x: vel.x, y: vel.y }, partner);
+            Matter.Body.setPosition(proj.body, { x: exit.x, y: exit.y });
+            Matter.Body.setVelocity(proj.body, { x: exit.vx, y: exit.vy });
+            this.prevPos.set(proj.id, { x: exit.x, y: exit.y, angle: proj.body.angle });
+            proj.exitedOwnHouse = true;
+            proj.body.collisionFilter.mask = CAT_ALL & ~CAT_DEBRIS;
+            g.pulseTimer = 0.6;
+            partner.pulseTimer = 0.6;
+            this.projGadgetCooldown.set(proj.id, 0.32);
+            this.pushEvent({
+              type: 'portal_warp',
+              x: g.x,
+              y: g.y,
+              targetX: partner.x,
+              targetY: partner.y,
+              intensity: 1.15,
+              text: 'WARP PORTAL!',
+              color: partner.color,
+            });
+            break;
+          }
+        } else if (g.kind === 'bumper') {
+          const dist = this.distancePointToSegment(g.x, g.y, p0.x, p0.y, p1.x, p1.y);
+          if (dist <= g.radius + proj.radius + 4) {
+            const bounce = computeBumperBounce({ x: p1.x, y: p1.y }, { x: vel.x, y: vel.y }, g);
+            const pushDist = g.radius + proj.radius + 7;
+            const outSpd = Math.max(0.01, Math.hypot(bounce.vx, bounce.vy));
+            const outX = g.x + (bounce.vx / outSpd) * pushDist;
+            const outY = g.y + (bounce.vy / outSpd) * pushDist;
+            Matter.Body.setPosition(proj.body, { x: outX, y: outY });
+            Matter.Body.setVelocity(proj.body, { x: bounce.vx, y: bounce.vy });
+            proj.boosted = true;
+            proj.exitedOwnHouse = true;
+            proj.body.collisionFilter.mask = CAT_ALL & ~CAT_DEBRIS;
+            g.pulseTimer = 0.55;
+            this.projGadgetCooldown.set(proj.id, 0.22);
+            this.pushEvent({
+              type: 'bumper_bounce',
+              x: g.x,
+              y: g.y,
+              vx: bounce.vx,
+              vy: bounce.vy,
+              intensity: 1.15,
+              text: 'SUPER RICOCHET!',
+              color: g.color,
+            });
+            break;
+          }
+        }
+      }
+    }
+  }
+
   public triggerActiveAbility(team: TeamId): boolean {
     if (this.phase !== 'flying' || team !== this.activeTeam) return false;
 
@@ -2681,17 +3283,23 @@ export class NeighborhoodSimulation {
       ? { x: target.body.position.x, y: target.body.position.y - 18 }
       : { x: enemyTeam === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X, y: GROUND_Y - 180 };
 
-    // Strictly fire the active neighbor's locked signature weapon (no weapon choice)
+    // Strictly fire the active neighbor's locked signature weapon (or an unlocked W.M.D. Sky Surprise!)
     const activeNeighbor = this.neighbors.get(this.activeNeighborId);
-    this.aiPlannedWeapon = activeNeighbor?.signatureWeapon ?? this.selectedWeapon;
+    const superWep = this.pendingSuperWeapon[this.activeTeam];
+    this.aiPlannedWeapon =
+      superWep && this.hasAmmo(this.activeTeam, superWep)
+        ? superWep
+        : (activeNeighbor?.signatureWeapon ?? this.selectedWeapon);
     this.selectedWeapon = this.aiPlannedWeapon;
 
+    const anomalyG = this.activeAnomaly?.kind === 'moon_gravity' ? 0.58 : 1;
     this.aiPlannedPull = computeAiPull(
       shooterOrigin,
       targetPos,
       this.wind,
       this.aiPlannedWeapon,
-      Math.random()
+      Math.random(),
+      anomalyG
     );
   }
 
@@ -2829,6 +3437,54 @@ export class NeighborhoodSimulation {
           });
           continue;
         }
+      }
+
+      // Pressurized Steam Boiler: hisses briefly, then rockets straight up through ceilings before bursting!
+      if (blk.boilerFuse !== undefined && blk.boilerFuse > 0) {
+        hasSizzlingTnt = true;
+        blk.boilerFuse -= FIXED_DT;
+        Matter.Body.setVelocity(blk.body, {
+          x: (Math.random() - 0.5) * 2.2,
+          y: -1.4,
+        });
+        if (blk.boilerFuse <= 0) {
+          blk.boilerFuse = 0;
+          blk.boilerLaunching = true;
+          blk.boilerFlightTime = 0.44;
+          Matter.Body.setVelocity(blk.body, {
+            x: (Math.random() - 0.5) * 2.0,
+            y: -21.5,
+          });
+        }
+        continue;
+      }
+
+      if (blk.boilerLaunching) {
+        hasSizzlingTnt = true;
+        blk.boilerFlightTime = (blk.boilerFlightTime ?? 0) - FIXED_DT;
+        Matter.Body.setVelocity(blk.body, {
+          x: blk.body.velocity.x * 0.94,
+          y: Math.min(blk.body.velocity.y - 1.5, -19.5),
+        });
+        // Smash upward through ceilings & props directly in its flight path!
+        for (const other of Array.from(this.blocks.values())) {
+          if (other.id === blk.id || other.isStatic || !this.blocks.has(other.id)) continue;
+          const dx = Math.abs(other.body.position.x - blk.body.position.x);
+          const dy = blk.body.position.y - other.body.position.y;
+          if (dx < (other.w + blk.w) * 0.52 && dy > 0 && dy < (other.h + blk.h) * 0.55 + 12) {
+            this.damageBlock(other, 46, { x: blk.body.position.x, y: blk.body.position.y - blk.h * 0.5 });
+          }
+        }
+        if ((blk.boilerFlightTime ?? 0) <= 0 || blk.body.position.y < -120) {
+          const pos = { x: blk.body.position.x, y: blk.body.position.y };
+          this.spawnBlockDebris(blk, pos);
+          this.removeBlock(blk.id);
+          this.applyRadialExplosion(pos, 128, 54, 0.24, 'cannon', {
+            text: 'BOILER BLAST!',
+            color: '#38bdf8',
+          });
+        }
+        continue;
       }
 
       // Fragile glass panes buckling past 28 deg under collapsing roofs shatter instead of propping up floors!
@@ -3032,7 +3688,8 @@ export class NeighborhoodSimulation {
       }
 
       const spec = WEAPONS[proj.weapon];
-      const gScale = spec.gravityScale ?? 1;
+      const anomalyG = this.activeAnomaly?.kind === 'moon_gravity' ? 0.58 : 1;
+      const gScale = (spec.gravityScale ?? 1) * anomalyG;
       const wScale = spec.windScale ?? 1;
 
       // 1. Fireworks Turbo Rocket or Babzooka Lock-On: zero-gravity straight blazing trajectory!
@@ -3156,6 +3813,11 @@ export class NeighborhoodSimulation {
 
     // Step Matter.js physics at exact 120Hz (8.333ms)
     Matter.Engine.update(this.engine, FIXED_DT * 1000);
+
+    // Move drifting Sky Surprises (Hot-Air Balloons & Parachute Airdrops) and check pickups + Arena Gadgets
+    this.stepSkySurprises();
+    this.checkArenaGadgets();
+    this.checkSkySurprisePickups();
 
     // Check stationary Mystery Box pass-through pickups (zero movement, instant collect, no respawn)
     this.checkMysteryBoxPickups();
@@ -3291,6 +3953,48 @@ export class NeighborhoodSimulation {
     this.aimPreview = null;
     this.wind = nextWindValue(this.wind, Math.random());
 
+    // Advance dynamic Neighborhood Anomaly timer & trigger rotating mid-match sky events!
+    let newAnomalyLabel: string | null = null;
+    if (this.activeAnomaly) {
+      this.activeAnomaly = {
+        ...this.activeAnomaly,
+        turnsLeft: this.activeAnomaly.turnsLeft - 1,
+      };
+      if (this.activeAnomaly.turnsLeft <= 0) {
+        this.activeAnomaly = null;
+      }
+    }
+    if (!this.activeAnomaly && this.turnNumber >= 3 && (this.turnNumber - 3) % 4 === 0) {
+      const nextAnomaly = pickNeighborhoodAnomaly(this.matchRng, this.lastAnomalyKind ?? undefined);
+      this.lastAnomalyKind = nextAnomaly.kind;
+      this.activeAnomaly = nextAnomaly;
+      newAnomalyLabel = nextAnomaly.name;
+      if (nextAnomaly.kind !== 'moon_gravity') {
+        this.arenaGadgets = generateArenaGadgets(
+          this.matchRng,
+          this.landscapeClearY,
+          Array.from(this.mysteryBoxes.values()),
+          nextAnomaly.kind
+        );
+      }
+      this.pushEvent({
+        type: 'anomaly_start',
+        x: WORLD_WIDTH / 2,
+        y: 185,
+        intensity: 1.25,
+        text: `EVENT: ${nextAnomaly.name.toUpperCase()}!`,
+        color: nextAnomaly.accentColor,
+      });
+    }
+
+    // Refresh drifting Sky Surprises every 2 turns (up to 2 active in the valley sky at once)
+    if (this.turnNumber % 2 === 1 && this.skySurprises.length < 2) {
+      const kind = this.matchRng() < 0.62 ? 'balloon' : 'parachute';
+      const freshSky = createSkySurprise(this.matchRng, `sky_${this.nextEntityUid++}`, kind, this.landscapeClearY);
+      this.skySurprises.push(freshSky);
+      this.skyBaseY.set(freshSky.id, freshSky.y);
+    }
+
     this.selectNextActiveNeighbor(this.activeTeam);
 
     if (this.config.aiTeams[this.activeTeam]) {
@@ -3300,10 +4004,11 @@ export class NeighborhoodSimulation {
       this.phase = 'aiming';
     }
 
-    this.bannerText = earnedExtraTurn
+    const baseTurnText = earnedExtraTurn
       ? `${TEAM_META[this.activeTeam].name}'s Extra Turn!`
       : `${TEAM_META[this.activeTeam].name}'s Turn`;
-    this.bannerTimer = 1.45;
+    this.bannerText = newAnomalyLabel ? `${baseTurnText} • ${newAnomalyLabel}` : baseTurnText;
+    this.bannerTimer = newAnomalyLabel ? 2.1 : 1.45;
     this.pushEvent({
       type: 'turn_change',
       x: WORLD_WIDTH / 2,
@@ -3437,6 +4142,8 @@ export class NeighborhoodSimulation {
         fractureSide: blk.fractureSide,
         stress: blk.stress,
         tntFuse: blk.tntFuse,
+        boilerFuse: blk.boilerFuse,
+        boilerLaunching: blk.boilerLaunching,
         boulderActive: blk.boulderActive,
       });
     }
@@ -3479,6 +4186,7 @@ export class NeighborhoodSimulation {
         angle: t.angle,
         hp: nbr.hp,
         maxHp: nbr.maxHp,
+        shieldHp: nbr.shieldHp > 0 ? nbr.shieldHp : undefined,
         alive: nbr.alive,
         koTimer: nbr.koTimer,
         hitFlash: nbr.hitFlash,
@@ -3537,6 +4245,7 @@ export class NeighborhoodSimulation {
           name: n.name,
           hp: n.hp,
           maxHp: n.maxHp,
+          shieldHp: n.shieldHp,
           alive: n.alive,
           signatureWeapon: n.signatureWeapon,
         })),
@@ -3548,6 +4257,7 @@ export class NeighborhoodSimulation {
           name: n.name,
           hp: n.hp,
           maxHp: n.maxHp,
+          shieldHp: n.shieldHp,
           alive: n.alive,
           signatureWeapon: n.signatureWeapon,
         })),
@@ -3567,6 +4277,11 @@ export class NeighborhoodSimulation {
       canTriggerAbility: Boolean(activeProj && this.phase === 'flying'),
       activeProjectileWeapon: activeProj ? activeProj.weapon : null,
       bannerText: this.bannerText,
+      activeAnomaly: this.activeAnomaly ? { ...this.activeAnomaly } : null,
+      pendingSuperWeapon: {
+        left: this.pendingSuperWeapon.left,
+        right: this.pendingSuperWeapon.right,
+      },
       stats: this.matchStats,
     };
 
@@ -3584,6 +4299,9 @@ export class NeighborhoodSimulation {
       ...mb,
     }));
 
+    const arenaGadgets: ArenaGadgetState[] = this.arenaGadgets.map((g) => ({ ...g }));
+    const skySurprises: SkySurpriseState[] = this.skySurprises.map((s) => ({ ...s }));
+
     return {
       tick: this.tick,
       time: this.simTime,
@@ -3593,6 +4311,8 @@ export class NeighborhoodSimulation {
       projectiles,
       shockwaves,
       mysteryBoxes,
+      arenaGadgets,
+      skySurprises,
       aim: this.aimPreview ? { ...this.aimPreview } : null,
       hud,
     };

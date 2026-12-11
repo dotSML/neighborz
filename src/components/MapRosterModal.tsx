@@ -73,17 +73,17 @@ const WORLD_MODE_OPTIONS: Array<{ id: WorldMode; label: string; desc: string }> 
   {
     id: 'templates',
     label: 'Templates',
-    desc: '13 handcrafted castles, 18-story spires, Waterfall Cliffs & Sky Islands.',
+    desc: '16 handcrafted cathedrals, hanging gardens, opera palaces, 18-story spires & Sky Islands.',
   },
   {
     id: 'procedural',
     label: 'Procedural (Seeded)',
-    desc: 'Ultra-wide compounds, 18-story towers, natural valleys & 12 biomes.',
+    desc: 'Gothic basilicas, Beaux-Arts chateaus, Art-Deco towers, natural valleys & 12 biomes.',
   },
   {
     id: 'mixed',
     label: 'Mixed Street',
-    desc: 'Blends handcrafted fortresses with seeded procedural worlds & landscapes.',
+    desc: 'Blends handcrafted architectural landmarks with seeded procedural worlds & landscapes.',
   },
 ];
 
@@ -141,7 +141,7 @@ export function MapRosterModal({
               Worlds, Templates &amp; Seeds
             </h2>
             <p className="text-xs font-medium text-slate-600 mt-0.5">
-              Play 1,400px-wide fortresses, 18-story spires, Waterfall Cliffs &amp; Sky Islands, or roll seeded natural worlds.
+              Play vaulted Gothic cathedrals, hanging marble gardens, Belle-Epoque opera houses &amp; 18-story spires, or roll seeded worlds.
             </p>
           </div>
           <button

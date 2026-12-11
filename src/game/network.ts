@@ -180,6 +180,7 @@ export class MultiplayerClient {
     const prevNbrs = new Map(this.prevSnap.neighbors.map((n) => [n.id, n]));
     const prevProjs = new Map(this.prevSnap.projectiles.map((p) => [p.id, p]));
     const prevWaves = new Map((this.prevSnap.shockwaves ?? []).map((w) => [w.id, w]));
+    const prevSky = new Map((this.prevSnap.skySurprises ?? []).map((s) => [s.id, s]));
 
     const lerpAngle = (a: number, b: number, t: number) => {
       let d = b - a;
@@ -243,6 +244,16 @@ export class MultiplayerClient {
       };
     });
 
+    const skySurprises = (this.currSnap.skySurprises ?? []).map((s) => {
+      const p = prevSky.get(s.id);
+      if (!p) return s;
+      return {
+        ...s,
+        x: p.x + (s.x - p.x) * alpha,
+        y: p.y + (s.y - p.y) * alpha,
+      };
+    });
+
     return {
       ...this.currSnap,
       blocks,
@@ -250,6 +261,7 @@ export class MultiplayerClient {
       neighbors,
       projectiles,
       shockwaves,
+      skySurprises,
       aim: localAimOverride ?? this.currSnap.aim,
     };
   }

@@ -9,19 +9,24 @@ import {
   computeAerodynamicAngularVelocity,
   computeBeamFracture,
   computeBlastOcclusionFactor,
+  computeBumperBounce,
   computeJointStrain,
   computeMagnusForce,
+  computePortalExit,
   computeShockwaveStep,
   computeAiPull,
   computeSlingshotVelocity,
   computeStandingColumnTopY,
   computeSupportedWallpaperSpans,
+  createSkySurprise,
   evaluateVictory,
+  generateArenaGadgets,
   generateMysteryBoxLayout,
   getCatacowBounceBlast,
   hasStructuralSupportAt,
   MYSTERY_BOX_LAYOUT_ORDER,
   nextWindValue,
+  pickNeighborhoodAnomaly,
   predictTrajectory,
   raycastSegmentAgainstOBB,
   resolveMatchWorldConfig,
@@ -161,8 +166,11 @@ test('map roster sanitizer and mirror mode selector enforce roster & symmetry ru
   assert.equal(single.rightMapId, 'citadel');
 });
 
-test('all 13 colossal house, cliffside & sky-platform maps remain 100% stable with 6 family neighbors after settling 180 physics ticks', () => {
-  assert.equal(HOUSE_MAP_ORDER.length, 13);
+test('all 16 colossal house, cathedral, hanging-garden, opera, cliffside & sky-platform maps remain 100% stable with 6 family neighbors after settling 180 physics ticks', () => {
+  assert.equal(HOUSE_MAP_ORDER.length, 16);
+  assert.ok(getHouseMapSpec('grand_cathedral').footprintWidth >= 820, 'grand_cathedral should span >=820px wide');
+  assert.ok(getHouseMapSpec('hanging_gardens').footprintWidth >= 860, 'hanging_gardens should span >=860px wide');
+  assert.ok(getHouseMapSpec('clockwork_opera').footprintWidth >= 800, 'clockwork_opera should span >=800px wide');
   assert.ok(getHouseMapSpec('grand_palace').footprintWidth >= 900, 'grand_palace should be >=900px wide');
   assert.ok(getHouseMapSpec('titan_skyscraper').footprintHeight >= 1700, 'titan_skyscraper should tower >=1700px tall');
   assert.ok(getHouseMapSpec('colossal_citadel').footprintWidth >= 1360, 'colossal_citadel should span >=1360px wide');
@@ -1757,12 +1765,14 @@ test('multi-shot structural toughness: buildings endure 3 consecutive heavy hits
       const leftSnap = sim.getSnapshot();
       assert.equal(leftSnap.hud.activeTeam, 'left', `${m.label} shot ${s + 1} should be left's turn`);
       assert.equal(leftSnap.hud.phase, 'aiming', `${m.label} shot ${s + 1} should be in aiming phase`);
+      const gravityMult = leftSnap.hud.activeAnomaly?.kind === 'moon_gravity' ? 0.58 : 1;
       const pull = computeAiPull(
         sim.getActiveShooterOrigin(),
         { x: RIGHT_HOUSE_X + shots[s].targetOffset.x, y: GROUND_Y + shots[s].targetOffset.y },
         leftSnap.hud.wind,
         shots[s].weapon,
-        0.5
+        0.5,
+        gravityMult
       );
       assert.equal(sim.fireShot('left', pull, shots[s].weapon), true, `${m.label} shot ${s + 1} should fire`);
 
@@ -2265,6 +2275,336 @@ test('architectural & landscape variance: procedural houses span 2-18 stories, >
       `${arch} (${seed}): must stand rock-solid at idle (dx=${maxDx.toFixed(2)}px, dy=${maxDy.toFixed(2)}px, ang=${maxAng.toFixed(4)}rad)`
     );
   }
+});
+
+test('monumental architectural landmarks & new procedural themes expose rich block styles, support-gated ornaments & reactive props', () => {
+  // 1. Check all 3 new handcrafted landmarks
+  const cath = getHouseMapSpec('grand_cathedral');
+  const gard = getHouseMapSpec('hanging_gardens');
+  const opera = getHouseMapSpec('clockwork_opera');
+
+  assert.ok(cath.blocks.some((b) => b.style === 'gothic_rib'), 'grand_cathedral must use gothic_rib blocks');
+  assert.ok((cath.ornaments ?? []).some((o) => o.kind === 'flying_buttress'), 'grand_cathedral must have flying buttresses');
+  assert.ok((cath.ornaments ?? []).some((o) => o.kind === 'rose_window'), 'grand_cathedral must have a stained-glass rose window');
+  assert.ok((cath.ornaments ?? []).some((o) => o.kind === 'bell_belfry'), 'grand_cathedral must have a bell belfry');
+  assert.ok(cath.blocks.some((b) => b.propKind === 'firework_stash'), 'grand_cathedral must include firework_stash');
+  assert.ok(cath.blocks.some((b) => b.propKind === 'steam_boiler'), 'grand_cathedral must include steam_boiler');
+  assert.ok(cath.blocks.some((b) => b.propKind === 'chandelier'), 'grand_cathedral must include chandelier');
+
+  assert.ok(gard.blocks.some((b) => b.style === 'marble_colonnade'), 'hanging_gardens must use marble_colonnade blocks');
+  assert.ok((gard.ornaments ?? []).some((o) => o.kind === 'hanging_waterfall'), 'hanging_gardens must have hanging waterfalls');
+  assert.ok((gard.ornaments ?? []).some((o) => o.kind === 'balcony_railing'), 'hanging_gardens must have terrace railings');
+
+  assert.ok(opera.blocks.some((b) => b.style === 'copper_mansard'), 'clockwork_opera must use copper_mansard roofs');
+  assert.ok((opera.ornaments ?? []).some((o) => o.kind === 'mansard_dormer'), 'clockwork_opera must have mansard dormers');
+
+  // 2. Check procedural houses emit the 4 new architectural block styles & mid-tier ornaments
+  const seenNewStyles = new Set<string>();
+  const seenMidOrnaments = new Set<string>();
+  const seenReactiveProps = new Set<string>();
+  for (let i = 0; i < 160; i++) {
+    const spec = generateProceduralHouseSpec(`ARCH-${3000 + i}-A`, 'left');
+    for (const blk of spec.blocks) {
+      if (blk.style) seenNewStyles.add(blk.style);
+      if (blk.propKind) seenReactiveProps.add(blk.propKind);
+    }
+    for (const orn of spec.ornaments ?? []) {
+      seenMidOrnaments.add(orn.kind);
+    }
+  }
+  for (const st of ['marble_colonnade', 'gothic_rib', 'art_deco_gold', 'copper_mansard']) {
+    assert.ok(seenNewStyles.has(st), `Expected procedural worlds to emit architectural block style '${st}'`);
+  }
+  for (const orn of ['arch_portico', 'rose_window', 'balcony_railing', 'flying_buttress', 'deco_fin', 'bell_belfry', 'mansard_dormer']) {
+    assert.ok(seenMidOrnaments.has(orn), `Expected procedural worlds to emit architectural ornament '${orn}'`);
+  }
+  for (const prop of ['firework_stash', 'steam_boiler', 'chandelier']) {
+    assert.ok(seenReactiveProps.has(prop), `Expected procedural worlds to spawn reactive prop '${prop}'`);
+  }
+});
+
+test('interactive Arena Gadgets (Warp Portals, Pinball Bumpers, Sky Jetstreams) transform projectile trajectories cleanly', () => {
+  const rng = createSeededRng('GADGET-TEST');
+  const portals = generateArenaGadgets(rng, -320, [], 'portal_surge');
+  assert.equal(portals.length, 2);
+  assert.equal(portals[0].kind, 'portal');
+  assert.equal(portals[0].pairId, portals[1].id);
+  assert.equal(portals[1].pairId, portals[0].id);
+
+  const bumpers = generateArenaGadgets(rng, -320, [], 'bumper_frenzy');
+  assert.equal(bumpers.length, 3);
+  assert.ok(bumpers.every((b) => b.kind === 'bumper'));
+
+  const jets = generateArenaGadgets(rng, -320, [], 'jetstream_gust');
+  assert.equal(jets.length, 1);
+  assert.equal(jets[0].kind, 'jetstream');
+
+  // Pure portal exit boosts speed & clears exit rim
+  const exit = computePortalExit({ x: 14, y: 2 }, portals[1]);
+  assert.ok(Math.hypot(exit.vx, exit.vy) > Math.hypot(14, 2), 'Portal warp should boost projectile velocity');
+  assert.ok(Math.hypot(exit.x - portals[1].x, exit.y - portals[1].y) >= portals[1].radius + 15);
+
+  // Pure bumper bounce banks front hits steeply up-and-forward (sky-ramp trick shot) with supercharged speed!
+  const bounce = computeBumperBounce({ x: 2150, y: 500 }, { x: 16, y: 0 }, { x: 2200, y: 500 });
+  assert.ok(bounce.vx > 10 && bounce.vy < -8, `Expected bumper to bank shot forward-and-up, got (${bounce.vx.toFixed(2)}, ${bounce.vy.toFixed(2)})`);
+  assert.ok(Math.hypot(bounce.vx, bounce.vy) > 16, 'Bumper bounce should supercharge projectile speed');
+
+  // Live simulation check: ambientPreview has 0 gadgets/skySurprises, live match spawns both!
+  const previewSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: true },
+    ambientPreview: true,
+    leftMapOverride: 'grand_cathedral',
+    rightMapOverride: 'hanging_gardens',
+  });
+  assert.equal(previewSim.getSnapshot().arenaGadgets?.length ?? 0, 0);
+  assert.equal(previewSim.getSnapshot().skySurprises?.length ?? 0, 0);
+
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    leftMapOverride: 'grand_cathedral',
+    rightMapOverride: 'hanging_gardens',
+    worldSeed: 'PORTAL-101',
+  });
+  const snap0 = sim.getSnapshot();
+  assert.ok((snap0.arenaGadgets?.length ?? 0) >= 1, 'Live match should spawn active arena gadgets');
+  assert.equal(snap0.skySurprises?.length ?? 0, 1, 'Live match should spawn an initial drifting Sky Surprise balloon');
+
+  // Force a portal pair directly in front of left shooter & verify live portal warp + cooldown!
+  const simAny = sim as unknown as {
+    arenaGadgets: Array<{ id: string; kind: 'portal' | 'bumper' | 'jetstream'; x: number; y: number; radius: number; width?: number; height?: number; pairId?: string; color: string; secondaryColor?: string; pulseTimer?: number }>;
+  };
+  const shooter = sim.getActiveShooterOrigin();
+  simAny.arenaGadgets = [
+    { id: 'p_a', kind: 'portal', x: shooter.x + 140, y: shooter.y - 40, radius: 44, pairId: 'p_b', color: '#f97316', pulseTimer: 0 },
+    { id: 'p_b', kind: 'portal', x: 2450, y: 420, radius: 44, pairId: 'p_a', color: '#06b6d4', pulseTimer: 0 },
+  ];
+  assert.equal(sim.fireShot('left', { x: -135, y: 42 }, 'sniper'), true);
+  let sawWarp = false;
+  for (let i = 0; i < 45; i++) {
+    sim.stepFixed();
+    const evs = sim.drainEvents();
+    if (evs.some((e) => e.type === 'portal_warp')) sawWarp = true;
+  }
+  assert.equal(sawWarp, true, 'Firing through an entrance warp portal should emit portal_warp and teleport projectile');
+  const afterWarp = sim.getSnapshot();
+  if (afterWarp.projectiles.length > 0) {
+    assert.ok(afterWarp.projectiles[0].x > 2400, 'Warped projectile should emerge from partner portal across valley');
+  }
+
+  // Verify bumper ricochet + boosted power shot in live simulation
+  const simB = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    leftMapOverride: 'mansion',
+    rightMapOverride: 'mansion',
+  });
+  const simBAny = simB as unknown as typeof simAny;
+  const sB = simB.getActiveShooterOrigin();
+  simBAny.arenaGadgets = [
+    { id: 'bmp_1', kind: 'bumper', x: sB.x + 150, y: sB.y - 36, radius: 44, color: '#ec4899', pulseTimer: 0 },
+  ];
+  assert.equal(simB.fireShot('left', { x: -135, y: 38 }, 'sniper'), true);
+  let sawBumper = false;
+  let sawBoosted = false;
+  for (let i = 0; i < 40; i++) {
+    simB.stepFixed();
+    if (simB.drainEvents().some((e) => e.type === 'bumper_bounce')) sawBumper = true;
+    if (simB.getSnapshot().projectiles.some((p) => p.boosted)) sawBoosted = true;
+  }
+  assert.equal(sawBumper, true, 'Hitting a sky bumper should emit bumper_bounce');
+  assert.equal(sawBoosted, true, 'Hitting a sky bumper should supercharge projectile boosted=true');
+});
+
+test('drifting Sky Surprises unlock W.M.D. weapons, triple clones, meteor showers, energy shields & foundation quakes', () => {
+  const rng = createSeededRng('SKY-REWARD-TEST');
+  const sBalloon = createSkySurprise(rng, 'test_b', 'balloon', -200);
+  const sChute = createSkySurprise(rng, 'test_p', 'parachute', -200);
+  assert.equal(sBalloon.kind, 'balloon');
+  assert.equal(sChute.kind, 'parachute');
+
+  // 1. W.M.D. Sky Surprise unlocks Concrete Donkey for team's next turn, then reverts after firing!
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    leftMapOverride: 'mansion',
+    rightMapOverride: 'mansion',
+  });
+  const simAny = sim as unknown as {
+    skySurprises: Array<{ id: string; kind: 'balloon' | 'parachute'; x: number; y: number; vx: number; vy: number; radius: number; reward: string; color: string; accentColor: string; label: string }>;
+    arenaGadgets: unknown[];
+    mysteryBoxes: Map<string, unknown>;
+    advanceTurn: () => void;
+    damageNeighbor: (id: string, amount: number, label?: string) => void;
+  };
+  simAny.arenaGadgets = [];
+  simAny.mysteryBoxes.clear();
+  const shooter = sim.getActiveShooterOrigin();
+  simAny.skySurprises = [
+    {
+      id: 'sky_wmd',
+      kind: 'balloon',
+      x: shooter.x + 145,
+      y: shooter.y - 40,
+      vx: 0,
+      vy: 0,
+      radius: 42,
+      reward: 'wmd_donkey',
+      color: '#f59e0b',
+      accentColor: '#fef08a',
+      label: 'DONKEY',
+    },
+  ];
+  assert.equal(sim.fireShot('left', { x: -135, y: 40 }, 'sniper'), true);
+  let sawUnlock = false;
+  for (let i = 0; i < 35; i++) {
+    sim.stepFixed();
+    if (sim.drainEvents().some((e) => e.type === 'wmd_unlock')) sawUnlock = true;
+  }
+  assert.equal(sawUnlock, true, 'Popping a W.M.D. Sky Surprise should emit wmd_unlock');
+  assert.equal(sim.getSnapshot().hud.pendingSuperWeapon?.left, 'donkey');
+
+  // Advance two turns so Left gets its next turn armed with Concrete Donkey!
+  simAny.advanceTurn(); // right
+  simAny.advanceTurn(); // left
+  assert.equal(sim.getSnapshot().hud.selectedWeapon, 'donkey', 'Team next turn should arm the unlocked W.M.D. weapon');
+  assert.equal(sim.fireShot('left', { x: -120, y: 80 }), true);
+  assert.equal(sim.getSnapshot().hud.pendingSuperWeapon?.left, null, 'W.M.D. charge must be consumed after firing');
+
+  // 2. Triple Clone Split spawns 2 extra mid-air clones (3 total)
+  const simClone = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    leftMapOverride: 'mansion',
+    rightMapOverride: 'mansion',
+  });
+  const scAny = simClone as unknown as typeof simAny;
+  scAny.arenaGadgets = [];
+  const scOrigin = simClone.getActiveShooterOrigin();
+  scAny.skySurprises = [
+    {
+      id: 'sky_clone',
+      kind: 'balloon',
+      x: scOrigin.x + 140,
+      y: scOrigin.y - 36,
+      vx: 0,
+      vy: 0,
+      radius: 42,
+      reward: 'multishot_split',
+      color: '#a855f7',
+      accentColor: '#e9d5ff',
+      label: '3X SPLIT',
+    },
+  ];
+  assert.equal(simClone.fireShot('left', { x: -135, y: 38 }, 'sniper'), true);
+  let peakProjs = 0;
+  for (let i = 0; i < 28; i++) {
+    simClone.stepFixed();
+    peakProjs = Math.max(peakProjs, simClone.getSnapshot().projectiles.length);
+  }
+  assert.ok(peakProjs >= 3, `multishot_split should clone shot into 3 projectiles, saw peak=${peakProjs}`);
+
+  // 3. Shield Bubble grants shieldHp and absorbs incoming damage before HP!
+  const simShield = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    leftMapOverride: 'mansion',
+    rightMapOverride: 'mansion',
+  });
+  const shAny = simShield as unknown as typeof simAny;
+  shAny.arenaGadgets = [];
+  const shOrigin = simShield.getActiveShooterOrigin();
+  shAny.skySurprises = [
+    {
+      id: 'sky_shield',
+      kind: 'balloon',
+      x: shOrigin.x + 140,
+      y: shOrigin.y - 36,
+      vx: 0,
+      vy: 0,
+      radius: 42,
+      reward: 'shield_bubble',
+      color: '#06b6d4',
+      accentColor: '#cffafe',
+      label: 'SHIELD',
+    },
+  ];
+  assert.equal(simShield.fireShot('left', { x: -135, y: 38 }, 'sniper'), true);
+  for (let i = 0; i < 30; i++) simShield.stepFixed();
+  const shieldedNbr = simShield.getSnapshot().neighbors.find((n) => n.team === 'left' && (n.shieldHp ?? 0) > 0);
+  assert.ok(shieldedNbr, 'shield_bubble reward must grant shieldHp to a left ally');
+  const hpBefore = shieldedNbr.hp;
+  simShield.drainEvents();
+  shAny.damageNeighbor(shieldedNbr.id, 25);
+  const blockEvents = simShield.drainEvents();
+  assert.ok(blockEvents.some((e) => e.type === 'shield_block'), 'Shield must absorb incoming damage and emit shield_block');
+  const shieldedAfter = simShield.getSnapshot().neighbors.find((n) => n.id === shieldedNbr.id)!;
+  assert.equal(shieldedAfter.hp, hpBefore, 'Shield should protect HP completely when damage <= shieldHp');
+  assert.equal(shieldedAfter.shieldHp, 15, 'Shield HP should decrease from 40 to 15 after blocking 25 damage');
+});
+
+test('reactive house surprises (firework stash, steam boiler, bell gong, crystal zap) and turn anomalies trigger cleanly', () => {
+  // 1. Moon Gravity prediction curves significantly higher than 1.0x gravity
+  const normalPts = predictTrajectory({ x: 600, y: 600 }, { x: 18, y: -16 }, 0, 24, 1 / 42, 'cannon', 1.0);
+  const moonPts = predictTrajectory({ x: 600, y: 600 }, { x: 18, y: -16 }, 0, 24, 1 / 42, 'cannon', 0.58);
+  assert.ok(
+    moonPts[moonPts.length - 1].y < normalPts[normalPts.length - 1].y - 30,
+    'Moon Gravity (0.58x) trajectory should stay much higher than standard gravity'
+  );
+
+  // 2. Anomaly picker rotates cleanly without immediate repeat
+  const a1 = pickNeighborhoodAnomaly(createSeededRng('ANOM-1'));
+  const a2 = pickNeighborhoodAnomaly(createSeededRng('ANOM-2'), a1.kind);
+  assert.notEqual(a1.kind, a2.kind);
+
+  // 3. Live simulation reactive house props in grand_cathedral (contains firework_stash, steam_boiler, bell, crystal!)
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    leftMapOverride: 'grand_cathedral',
+    rightMapOverride: 'grand_cathedral',
+    worldSeed: 'CATH-TEST',
+  });
+  for (let i = 0; i < 130; i++) sim.stepFixed();
+  sim.drainEvents();
+
+  const simAny = sim as unknown as {
+    blocks: Map<string, { id: string; team: string; propKind?: string; hp: number; body: { position: { x: number; y: number } } }>;
+    damageBlock: (blk: unknown, amt: number) => void;
+    advanceTurn: () => void;
+  };
+
+  // Trigger Firework Stash -> spawns 3 mini firework rockets!
+  const fwBlk = Array.from(simAny.blocks.values()).find((b) => b.team === 'right' && b.propKind === 'firework_stash')!;
+  assert.ok(fwBlk, 'grand_cathedral should contain a firework_stash prop');
+  simAny.damageBlock(fwBlk, 999);
+  const fwEvs = sim.drainEvents();
+  assert.ok(fwEvs.some((e) => e.type === 'firework_stash_burst'), 'Breaking firework_stash must emit firework_stash_burst');
+  assert.ok(sim.getSnapshot().projectiles.length >= 3, 'Breaking firework_stash must launch 3 mini fireworks');
+
+  // Trigger Steam Boiler -> hisses, launches upward, and rockets up!
+  const boilerBlk = Array.from(simAny.blocks.values()).find((b) => b.team === 'right' && b.propKind === 'steam_boiler')!;
+  assert.ok(boilerBlk, 'grand_cathedral should contain a steam_boiler prop');
+  const startBoilerY = boilerBlk.body.position.y;
+  simAny.damageBlock(boilerBlk, 999);
+  let sawBoilerLaunch = sim.drainEvents().some((e) => e.type === 'boiler_launch');
+  let minBoilerY = startBoilerY;
+  for (let i = 0; i < 55; i++) {
+    sim.stepFixed();
+    if (sim.drainEvents().some((e) => e.type === 'boiler_launch')) sawBoilerLaunch = true;
+    const cur = sim.getSnapshot().blocks.find((b) => b.id === boilerBlk.id);
+    if (cur && cur.y < minBoilerY) minBoilerY = cur.y;
+  }
+  assert.equal(sawBoilerLaunch, true, 'Damaging steam_boiler must emit boiler_launch');
+  assert.ok(minBoilerY < startBoilerY - 40, `Steam boiler should rocket vertically upward (startY=${startBoilerY}, minY=${minBoilerY})`);
+
+  // Trigger Cathedral Bell -> emits bell_gong resonance shockwave!
+  const bellBlk = Array.from(simAny.blocks.values()).find((b) => b.team === 'left' && b.propKind === 'bell')!;
+  assert.ok(bellBlk, 'grand_cathedral should contain a bell prop');
+  simAny.damageBlock(bellBlk, 999);
+  assert.ok(sim.drainEvents().some((e) => e.type === 'bell_gong'), 'Breaking bell must emit bell_gong shockwave');
+
+  // Turn 3 activates a dynamic Neighborhood Anomaly!
+  simAny.advanceTurn(); // Turn 2
+  simAny.advanceTurn(); // Turn 3
+  const turn3Evs = sim.drainEvents();
+  const turn3Snap = sim.getSnapshot();
+  assert.ok(turn3Snap.hud.activeAnomaly, 'Turn 3 must activate a dynamic Neighborhood Anomaly');
+  assert.ok(turn3Evs.some((e) => e.type === 'anomaly_start'), 'Activating anomaly must emit anomaly_start event');
 });
 
 

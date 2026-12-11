@@ -532,7 +532,10 @@ type ProceduralThemeId =
   | 'mushroom'
   | 'pirate_cove'
   | 'lego_mech'
-  | 'mayan_jungle';
+  | 'mayan_jungle'
+  | 'cathedral'
+  | 'beaux_arts'
+  | 'art_deco_empire';
 
 type RoofCrownStyle =
   | 'gable'
@@ -562,7 +565,9 @@ type RoofCrownStyle =
   | 'mushroom_cap'
   | 'pirate_mast'
   | 'mech_crest'
-  | 'sun_altar';
+  | 'sun_altar'
+  | 'bell_belfry'
+  | 'mansard_dormer';
 
 interface ProceduralThemeConfig {
   id: ProceduralThemeId;
@@ -1234,6 +1239,81 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
       ['#15803d', '#f59e0b'],
     ],
   },
+  {
+    id: 'cathedral',
+    adjectives: ['Notre-Sky', 'High-Gothic', 'Rose-Window', 'Vaulted', 'Cathedral'],
+    nouns: ['Cathedral', 'Basilica', 'Abbey', 'Minster'],
+    outerWallMat: 'brick',
+    outerWallStyle: 'gothic_rib',
+    innerWallMat: 'brick',
+    innerWallStyle: 'stone_arch',
+    floorMat: 'wood',
+    floorStyle: 'gothic_rib',
+    roofStyle: 'copper_mansard',
+    glassStyle: 'stained_glass',
+    wallpaperTint: '#ede6d8',
+    wallpaperVariants: ['#ede6d8', '#e6dfd1', '#ebe2d4'],
+    wallpaperPattern: 'brick_interior',
+    props: ['bell', 'chandelier', 'bookshelf', 'lantern', 'clock'],
+    roofCrown: 'bell_belfry',
+    gableColor: '#334155',
+    gableSecondary: '#f59e0b',
+    accentVariants: [
+      ['#334155', '#f59e0b'],
+      ['#1e293b', '#38bdf8'],
+      ['#3f3f46', '#e11d48'],
+    ],
+  },
+  {
+    id: 'beaux_arts',
+    adjectives: ['Parisian', 'Belle-Epoque', 'Marble', 'Grand', 'Imperial'],
+    nouns: ['Opera', 'Palais', 'Conservatory', 'Chateau'],
+    outerWallMat: 'brick',
+    outerWallStyle: 'marble_colonnade',
+    innerWallMat: 'wood',
+    innerWallStyle: 'marble_colonnade',
+    floorMat: 'wood',
+    floorStyle: 'marble_colonnade',
+    roofStyle: 'copper_mansard',
+    glassStyle: 'stained_glass',
+    wallpaperTint: '#f9f1e2',
+    wallpaperVariants: ['#f9f1e2', '#f7ece5', '#edf2ee'],
+    wallpaperPattern: 'stripes',
+    props: ['chandelier', 'clock', 'couch', 'bookshelf', 'plant'],
+    roofCrown: 'mansard_dormer',
+    gableColor: '#1f7a6e',
+    gableSecondary: '#f59e0b',
+    accentVariants: [
+      ['#1f7a6e', '#f59e0b'],
+      ['#2d6a7a', '#fbbf24'],
+      ['#334155', '#e2b754'],
+    ],
+  },
+  {
+    id: 'art_deco_empire',
+    adjectives: ['Gilded', 'Metropolis', 'Chrysler', 'Deco', 'Sovereign'],
+    nouns: ['Spire', 'Tower', 'Plaza', 'Citadel'],
+    outerWallMat: 'brick',
+    outerWallStyle: 'art_deco_gold',
+    innerWallMat: 'wood',
+    innerWallStyle: 'steel',
+    floorMat: 'wood',
+    floorStyle: 'art_deco_gold',
+    roofStyle: 'art_deco_gold',
+    glassStyle: 'standard',
+    wallpaperTint: '#ece7da',
+    wallpaperVariants: ['#ece7da', '#e2e8f0', '#f3ecd8'],
+    wallpaperPattern: 'chevron',
+    props: ['crystal', 'chandelier', 'clock', 'arcade', 'telescope'],
+    roofCrown: 'radio_spire',
+    gableColor: '#1e293b',
+    gableSecondary: '#f59e0b',
+    accentVariants: [
+      ['#1e293b', '#f59e0b'],
+      ['#0f172a', '#fbbf24'],
+      ['#1f2937', '#38bdf8'],
+    ],
+  },
 ];
 
 const THEME_DEFAULT_WALLPAPER_PATTERN: Partial<Record<ProceduralThemeId, WallpaperPattern>> = {
@@ -1255,6 +1335,9 @@ const THEME_DEFAULT_WALLPAPER_PATTERN: Partial<Record<ProceduralThemeId, Wallpap
   wizard: 'starry',
   circus: 'stripes',
   crystal_palace: 'chevron',
+  cathedral: 'brick_interior',
+  beaux_arts: 'stripes',
+  art_deco_empire: 'chevron',
 };
 
 const ALL_WALLPAPER_PATTERNS: WallpaperPattern[] = [
@@ -1446,6 +1529,9 @@ const PROP_DIMS: Record<PropKind, { w: number; h: number }> = {
   crystal: { w: 30, h: 52 },
   bell: { w: 38, h: 56 },
   rolling_boulder: { w: 60, h: 60 },
+  firework_stash: { w: 38, h: 50 },
+  steam_boiler: { w: 36, h: 52 },
+  chandelier: { w: 44, h: 54 },
 };
 
 function buildColumnsForSpan(left: number, right: number, targetBays: number): number[] {
@@ -1568,7 +1654,7 @@ function pickThemeAndArchetype(
 
   const theme = pick(PROCEDURAL_THEMES);
   // Signature thematic biases (still allowing wild unexpected combos!)
-  if ((theme.id === 'lighthouse' || theme.id === 'clocktower' || theme.id === 'rocket_pad' || theme.id === 'lego_mech' || theme.id === 'cyber_neon' || theme.id === 'skytech') && rng() < 0.56) {
+  if ((theme.id === 'lighthouse' || theme.id === 'clocktower' || theme.id === 'rocket_pad' || theme.id === 'lego_mech' || theme.id === 'cyber_neon' || theme.id === 'skytech' || theme.id === 'art_deco_empire') && rng() < 0.56) {
     const towerBias: SilhouetteArchetype[] = [
       'eighteen_story_apex',
       'sixteen_story_twin_towers',
@@ -1579,6 +1665,18 @@ function pickThemeAndArchetype(
       'sky_citadel_metropolis',
     ];
     return { theme, archetype: pick(towerBias) };
+  }
+  if ((theme.id === 'cathedral' || theme.id === 'beaux_arts') && rng() < 0.62) {
+    const monumentalArchBias: SilhouetteArchetype[] = [
+      'cathedral_grand_hall',
+      'staircase_colosseum',
+      'colossal_mega_estate',
+      'great_wall_citadel',
+      'sixteen_story_twin_towers',
+      'twin_towers_skybridge',
+      'sprawling_mega_compound',
+    ];
+    return { theme, archetype: pick(monumentalArchBias) };
   }
   if ((theme.id === 'bamboo_tiki' || theme.id === 'timber' || theme.id === 'mushroom' || theme.id === 'wizard' || theme.id === 'chalet') && rng() < 0.54) {
     const skyStiltBias: SilhouetteArchetype[] = [
@@ -1700,6 +1798,14 @@ function emitCrownForSlab(
     const sh = Math.min(86, Math.max(58, Math.round(slabW * 0.4)));
     ornaments.push({ kind: 'sun_altar', x: cx, y: topY, supportX: cx, supportY: slabCy, supportHalfW: halfW, supportHalfH: 8, width: Math.round(slabW * 0.88), height: sh, accent, secondaryAccent });
     return topY - sh - 16;
+  } else if (crown === 'bell_belfry') {
+    const bh = Math.min(118, Math.max(80, Math.round(slabW * 0.5)));
+    ornaments.push({ kind: 'bell_belfry', x: cx, y: topY, supportX: cx, supportY: slabCy, supportHalfW: halfW, supportHalfH: 8, width: Math.min(160, Math.round(slabW * 0.82)), height: bh, accent, secondaryAccent });
+    return topY - bh - 18;
+  } else if (crown === 'mansard_dormer') {
+    const mh = Math.min(92, Math.max(60, Math.round(slabW * 0.36)));
+    ornaments.push({ kind: 'mansard_dormer', x: cx, y: topY, supportX: cx, supportY: slabCy, supportHalfW: halfW, supportHalfH: 8, width: Math.round(slabW * 0.96), height: mh, accent, secondaryAccent });
+    return topY - mh - 14;
   }
   ornaments.push({ kind: 'pennant', x: cx, y: topY, supportX: cx, supportY: slabCy, supportHalfW: halfW, supportHalfH: 10 });
   return topY - 68;
@@ -3644,6 +3750,82 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
       });
     }
 
+    // Mid-tier architectural facade ornaments (support-gated to this tier's ceiling slab!)
+    {
+      const tierBays = allBays.filter((b) => b.tierIdx === tier.tierIdx && b.width >= 114);
+      if (tier.tierIdx === 0 && tierBays.length > 0) {
+        // Grand entrance arch portico on the widest ground-floor bay
+        const entryBay = tierBays.reduce((best, b) => (b.width > best.width ? b : best), tierBays[0]);
+        ornaments.push({
+          kind: 'arch_portico',
+          x: entryBay.cx,
+          y: tier.floorY,
+          supportX: entryBay.cx,
+          supportY: slabCy,
+          supportHalfW: 54,
+          supportHalfH: 14,
+          width: Math.min(184, Math.round(entryBay.width + 14)),
+          height: Math.min(96, tier.wallH),
+          accent: activeAccent,
+          secondaryAccent: activeSecondaryAccent,
+        });
+      }
+      if (
+        tier.tierIdx >= 1 &&
+        tier.tierIdx <= Math.min(4, storyCount - 1) &&
+        tierBays.length > 0 &&
+        (theme.id === 'cathedral' ||
+          theme.id === 'beaux_arts' ||
+          theme.id === 'bastion' ||
+          theme.id === 'wizard' ||
+          theme.id === 'crystal_palace' ||
+          theme.id === 'haunted')
+      ) {
+        // Monumental stained-glass rose window medallion centered in a grand upper bay
+        const roseBay = tierBays[Math.floor(tierBays.length / 2)];
+        const roseR = Math.min(34, Math.max(20, Math.floor(Math.min(roseBay.width, tier.wallH) * 0.34)));
+        ornaments.push({
+          kind: 'rose_window',
+          x: roseBay.cx,
+          y: Math.round(tier.floorY - tier.wallH * 0.52),
+          supportX: roseBay.cx,
+          supportY: slabCy,
+          supportHalfW: 48,
+          supportHalfH: 14,
+          radius: roseR,
+          accent: activeAccent,
+          secondaryAccent: activeSecondaryAccent,
+        });
+      }
+      if (
+        (tier.tierIdx === 1 || tier.tierIdx === 2) &&
+        tier.slabLefts.length > 0 &&
+        (theme.id === 'temple' ||
+          theme.id === 'circus' ||
+          theme.id === 'gingerbread' ||
+          theme.id === 'timber' ||
+          theme.id === 'kawaii_pastel' ||
+          theme.id === 'mushroom' ||
+          theme.id === 'bamboo_tiki')
+      ) {
+        const gSlab = tier.slabLefts[Math.floor(tier.slabLefts.length / 2)];
+        if (gSlab.w >= 180) {
+          ornaments.push({
+            kind: 'lantern_garland',
+            x: gSlab.cx,
+            y: tier.floorY - tier.wallH,
+            supportX: gSlab.cx,
+            supportY: slabCy,
+            supportHalfW: Math.round(gSlab.w * 0.32),
+            supportHalfH: 14,
+            width: Math.min(270, Math.round(gSlab.w * 0.72)),
+            accent: activeAccent,
+            secondaryAccent: activeSecondaryAccent,
+          });
+        }
+      }
+    }
+
     // Architectural details, secondary roofs, boulders & props on open exposed terrace intervals!
     if (!isTopTier) {
       const nextTier = tiers[tier.tierIdx + 1];
@@ -3826,6 +4008,103 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
                 secondaryAccent: activeSecondaryAccent,
               });
               continue;
+            } else if (theme.roofCrown === 'bell_belfry') {
+              ornaments.push({
+                kind: 'bell_belfry',
+                x: slab.cx,
+                y: tier.ceilY,
+                supportX: slab.cx,
+                supportY: slabCy,
+                supportHalfW: Math.round(slab.w * 0.35),
+                supportHalfH: 8,
+                width: Math.min(156, Math.round(slab.w * 0.8)),
+                height: Math.min(112, Math.max(76, Math.round(slab.w * 0.48))),
+                accent: activeAccent,
+                secondaryAccent: activeSecondaryAccent,
+              });
+              continue;
+            } else if (theme.roofCrown === 'mansard_dormer') {
+              ornaments.push({
+                kind: 'mansard_dormer',
+                x: slab.cx,
+                y: tier.ceilY,
+                supportX: slab.cx,
+                supportY: slabCy,
+                supportHalfW: Math.round(slab.w * 0.35),
+                supportHalfH: 8,
+                width: Math.round(slab.w * 0.96),
+                height: Math.min(86, Math.max(58, Math.round(slab.w * 0.34))),
+                accent: activeAccent,
+                secondaryAccent: activeSecondaryAccent,
+              });
+              continue;
+            }
+          }
+
+          // Decorative architectural setback accents (strictly non-colliding, support-gated!)
+          if (!isWholeUncappedWing && segW >= 70) {
+            if (
+              theme.id === 'cathedral' ||
+              theme.id === 'bastion' ||
+              theme.id === 'wizard' ||
+              theme.id === 'haunted'
+            ) {
+              ornaments.push({
+                kind: 'flying_buttress',
+                x: ledgeCx,
+                y: tier.ceilY,
+                supportX: ledgeCx,
+                supportY: slabCy,
+                supportHalfW: 34,
+                supportHalfH: 10,
+                width: Math.min(82, Math.round(segW - 8)),
+                height: Math.min(104, nextTier.wallH),
+                accent: activeAccent,
+                secondaryAccent: activeSecondaryAccent,
+              });
+            } else if (
+              theme.id === 'art_deco_empire' ||
+              theme.id === 'skytech' ||
+              theme.id === 'cyber_neon' ||
+              theme.id === 'industrial' ||
+              theme.id === 'lego_mech'
+            ) {
+              ornaments.push({
+                kind: 'deco_fin',
+                x: ledgeCx,
+                y: tier.ceilY,
+                supportX: ledgeCx,
+                supportY: slabCy,
+                supportHalfW: 30,
+                supportHalfH: 10,
+                width: Math.min(46, Math.round(segW * 0.5)),
+                height: 68,
+                accent: activeAccent,
+                secondaryAccent: activeSecondaryAccent,
+              });
+            } else if (
+              theme.id === 'beaux_arts' ||
+              theme.id === 'villa' ||
+              theme.id === 'mediterranean' ||
+              theme.id === 'tudor' ||
+              theme.id === 'clocktower' ||
+              theme.id === 'chalet' ||
+              theme.id === 'crystal_palace' ||
+              theme.id === 'adobe'
+            ) {
+              ornaments.push({
+                kind: 'balcony_railing',
+                x: ledgeCx,
+                y: tier.ceilY,
+                supportX: ledgeCx,
+                supportY: slabCy,
+                supportHalfW: 34,
+                supportHalfH: 10,
+                width: Math.min(138, Math.round(segW - 10)),
+                height: 24,
+                accent: activeAccent,
+                secondaryAccent: activeSecondaryAccent,
+              });
             }
           }
 
@@ -4328,6 +4607,40 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
         secondaryAccent: activeSecondaryAccent,
       });
       topY -= sh + 18;
+    } else if (effectiveCrown === 'bell_belfry') {
+      // Soaring Gothic cathedral stone belfry arch with hanging bronze bell & rose finial!
+      const bh = Math.min(144, Math.max(96, Math.round(topSlab.w * 0.56)));
+      ornaments.push({
+        kind: 'bell_belfry',
+        x: topSlab.cx,
+        y: topY,
+        supportX: topSlab.cx,
+        supportY: topSlabCy,
+        supportHalfW: Math.round(topSlab.w * 0.35),
+        supportHalfH: 8,
+        width: Math.min(184, Math.round(topSlab.w * 0.86)),
+        height: bh,
+        accent: activeAccent,
+        secondaryAccent: activeSecondaryAccent,
+      });
+      topY -= bh + 24;
+    } else if (effectiveCrown === 'mansard_dormer') {
+      // Grand Parisian oxidized copper mansard dome roof with gilded bullseye dormers & cresting!
+      const mh = Math.min(112, Math.max(74, Math.round(topSlab.w * 0.38)));
+      ornaments.push({
+        kind: 'mansard_dormer',
+        x: topSlab.cx,
+        y: topY,
+        supportX: topSlab.cx,
+        supportY: topSlabCy,
+        supportHalfW: Math.round(topSlab.w * 0.35),
+        supportHalfH: 8,
+        width: Math.round(topSlab.w * 0.98),
+        height: mh,
+        accent: activeAccent,
+        secondaryAccent: activeSecondaryAccent,
+      });
+      topY -= mh + 20;
     } else if (effectiveCrown === 'water_tower') {
       // Industrial loft rooftop: iconic wooden water tower + brick smokestack!
       const wtX = topSlab.w >= 260 ? topSlab.cx - Math.round(topSlab.w * 0.22) : topSlab.cx;
@@ -4519,6 +4832,9 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
 
   const remainingFreeBays = freeBays.filter((b) => !boulderBayKeys.has(bayKey(b)));
   const tntTarget = Math.min(4, Math.max(2, Math.floor(remainingFreeBays.length * 0.28)));
+  let placedFirework = false;
+  let placedBoiler = false;
+  let placedChandelier = false;
   for (let i = 0; i < remainingFreeBays.length; i++) {
     const bay = remainingFreeBays[i];
     if (i < tntTarget) {
@@ -4530,6 +4846,49 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
         material: 'prop',
         propKind: 'tnt',
       });
+    } else if (!placedFirework && bay.width >= PROP_DIMS.firework_stash.w + 34) {
+      const dims = PROP_DIMS.firework_stash;
+      blocks.push({
+        x: bay.cx,
+        y: bay.floorY - dims.h * 0.5,
+        w: dims.w,
+        h: dims.h,
+        material: 'prop',
+        propKind: 'firework_stash',
+      });
+      placedFirework = true;
+    } else if (!placedBoiler && bay.width >= PROP_DIMS.steam_boiler.w + 34) {
+      const dims = PROP_DIMS.steam_boiler;
+      blocks.push({
+        x: bay.cx,
+        y: bay.floorY - dims.h * 0.5,
+        w: dims.w,
+        h: dims.h,
+        material: 'prop',
+        propKind: 'steam_boiler',
+      });
+      placedBoiler = true;
+    } else if (
+      !placedChandelier &&
+      bay.tierIdx >= 1 &&
+      bay.width >= PROP_DIMS.chandelier.w + 34 &&
+      (theme.id === 'cathedral' ||
+        theme.id === 'beaux_arts' ||
+        theme.id === 'art_deco_empire' ||
+        theme.id === 'villa' ||
+        theme.id === 'tudor' ||
+        theme.id === 'crystal_palace')
+    ) {
+      const dims = PROP_DIMS.chandelier;
+      blocks.push({
+        x: bay.cx,
+        y: bay.floorY - dims.h * 0.5,
+        w: dims.w,
+        h: dims.h,
+        material: 'prop',
+        propKind: 'chandelier',
+      });
+      placedChandelier = true;
     } else if (rng() < 0.78) {
       const pKind = pick(theme.props);
       const dims = PROP_DIMS[pKind];

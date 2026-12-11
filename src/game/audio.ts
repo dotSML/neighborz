@@ -1240,6 +1240,277 @@ export class SoundEngine {
         break;
       }
 
+      case 'portal_warp': {
+        const out = this.createVoiceOutput(ctx, pan, 0.45);
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.32,
+          type: 'sine',
+          freqStart: 280,
+          freqMid: { at: 0.11, freq: 920 },
+          freqEnd: 460,
+          volume: 0.17,
+          attack: 0.005,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now + 0.04,
+          duration: 0.28,
+          type: 'triangle',
+          freqStart: 560,
+          freqEnd: 1380,
+          volume: 0.09,
+          attack: 0.008,
+        });
+        break;
+      }
+
+      case 'bumper_bounce': {
+        const out = this.createVoiceOutput(ctx, pan, 0.26);
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.18,
+          type: 'sine',
+          freqStart: 640,
+          freqMid: { at: 0.04, freq: 1180 },
+          freqEnd: 880,
+          volume: 0.18,
+          attack: 0.002,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.11,
+          type: 'triangle',
+          freqStart: 240,
+          freqEnd: 95,
+          volume: 0.14,
+          attack: 0.002,
+        });
+        break;
+      }
+
+      case 'jetstream_boost': {
+        if (this.shouldThrottle('jetstream_boost', now, 0.16)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.32);
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.34,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 620,
+          freqEnd: 2600,
+          q: 1.6,
+          volume: 0.16,
+          attack: 0.02,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.28,
+          type: 'sine',
+          freqStart: 320,
+          freqEnd: 860,
+          volume: 0.09,
+          attack: 0.015,
+        });
+        break;
+      }
+
+      case 'balloon_pop': {
+        const out = this.createVoiceOutput(ctx, pan, 0.34);
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.055,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 1850,
+          freqEnd: 460,
+          q: 1.4,
+          volume: 0.24,
+          attack: 0.001,
+        });
+        [587.33, 783.99, 1046.5].forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + 0.03 + idx * 0.045,
+            duration: 0.22,
+            type: 'sine',
+            freqStart: f,
+            volume: 0.11,
+            attack: 0.004,
+          });
+        });
+        break;
+      }
+
+      case 'wmd_unlock': {
+        const out = this.createVoiceOutput(ctx, pan, 0.48);
+        [392, 523.25, 659.25, 783.99].forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + idx * 0.065,
+            duration: idx === 3 ? 0.45 : 0.16,
+            type: 'triangle',
+            freqStart: f,
+            volume: 0.14,
+            attack: 0.008,
+          });
+        });
+        break;
+      }
+
+      case 'shield_grant':
+      case 'shield_block': {
+        const out = this.createVoiceOutput(ctx, pan, 0.34);
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: evt.type === 'shield_grant' ? 0.38 : 0.16,
+          type: 'sine',
+          freqStart: evt.type === 'shield_grant' ? 420 : 1120,
+          freqEnd: evt.type === 'shield_grant' ? 880 : 620,
+          volume: 0.13,
+          attack: 0.005,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now + 0.03,
+          duration: 0.22,
+          type: 'triangle',
+          freqStart: 1320,
+          freqEnd: 990,
+          volume: 0.06,
+          attack: 0.004,
+        });
+        break;
+      }
+
+      case 'bell_gong': {
+        const out = this.createVoiceOutput(ctx, pan, 0.6);
+        // Deep bronze cathedral bell overtone series!
+        const partials = [
+          { f: 146.83, d: 1.35, v: 0.22 },
+          { f: 293.66, d: 1.05, v: 0.16 },
+          { f: 352.0, d: 0.85, v: 0.1 },
+          { f: 587.33, d: 0.65, v: 0.08 },
+          { f: 880.0, d: 0.42, v: 0.05 },
+        ];
+        for (const p of partials) {
+          this.triggerTone(ctx, out, {
+            startTime: now,
+            duration: p.d,
+            type: 'sine',
+            freqStart: p.f,
+            freqEnd: p.f * 0.992,
+            volume: p.v,
+            attack: 0.003,
+          });
+        }
+        break;
+      }
+
+      case 'crystal_zap': {
+        if (this.shouldThrottle('crystal_zap', now, 0.05)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.32);
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.14,
+          type: 'sawtooth',
+          freqStart: 1580,
+          freqEnd: 420,
+          volume: 0.12,
+          attack: 0.002,
+          filterFreq: 2600,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.12,
+          color: 'white',
+          filterType: 'highpass',
+          freqStart: 2800,
+          volume: 0.13,
+          attack: 0.001,
+        });
+        break;
+      }
+
+      case 'boiler_launch': {
+        const out = this.createVoiceOutput(ctx, pan, 0.35);
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.42,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 1900,
+          freqEnd: 3400,
+          q: 2.0,
+          volume: 0.17,
+          attack: 0.01,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now + 0.04,
+          duration: 0.38,
+          type: 'sine',
+          freqStart: 520,
+          freqEnd: 1420,
+          volume: 0.12,
+          attack: 0.02,
+        });
+        break;
+      }
+
+      case 'firework_stash_burst': {
+        const out = this.createVoiceOutput(ctx, pan, 0.36);
+        [0, 0.06, 0.12].forEach((delay, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + delay,
+            duration: 0.24,
+            type: 'sine',
+            freqStart: 620 + idx * 140,
+            freqEnd: 1640 + idx * 180,
+            volume: 0.1,
+            attack: 0.005,
+          });
+        });
+        break;
+      }
+
+      case 'meteor_call':
+      case 'quake_rumble': {
+        const out = this.createVoiceOutput(ctx, pan, 0.5);
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.65,
+          color: 'brown',
+          filterType: 'lowpass',
+          freqStart: evt.type === 'meteor_call' ? 920 : 380,
+          freqEnd: 95,
+          volume: 0.28,
+          attack: 0.02,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.58,
+          type: 'sine',
+          freqStart: evt.type === 'meteor_call' ? 190 : 78,
+          freqEnd: 32,
+          volume: 0.22,
+          attack: 0.015,
+        });
+        break;
+      }
+
+      case 'anomaly_start':
+      case 'clone_split': {
+        const out = this.createVoiceOutput(ctx, pan, 0.48);
+        const freqs = evt.type === 'anomaly_start' ? [261.63, 392.0, 523.25, 659.25] : [480, 640, 880];
+        freqs.forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + idx * 0.055,
+            duration: 0.36,
+            type: 'triangle',
+            freqStart: f,
+            volume: 0.11,
+            attack: 0.01,
+          });
+        });
+        break;
+      }
+
       default:
         break;
     }
