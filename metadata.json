@@ -1,0 +1,6 @@
+{
+  "name": "The Neighbourhood",
+  "description": "Physics-based multiplayer slingshot mayhem between feuding neighbours — playable directly in your browser at 120fps with no main screen required.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

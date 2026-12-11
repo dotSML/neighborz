@@ -1,0 +1,288 @@
+import { Info, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { TEAM_META, WEAPONS } from '../game/constants';
+import type { GameMode, HudSnapshot, TeamId } from '../game/types';
+import { VitalityPip, WeaponIcon } from './GameIcons';
+
+interface GameHudProps {
+  hud: HudSnapshot;
+  mode: GameMode;
+  localTeam: TeamId | null;
+  roomCode: string | null;
+  muted: boolean;
+  onTriggerAbility: () => void;
+  onToggleMute: () => void;
+  onPause: () => void;
+  onRestart: () => void;
+}
+
+export function GameHud({
+  hud,
+  mode,
+  localTeam,
+  roomCode,
+  muted,
+  onTriggerAbility,
+  onToggleMute,
+  onPause,
+  onRestart,
+}: GameHudProps) {
+  const [showWeaponTip, setShowWeaponTip] = useState(false);
+
+  // Auto-collapse optional weapon tooltip whenever the turn / neighbor switches
+  useEffect(() => {
+    setShowWeaponTip(false);
+  }, [hud.activeNeighborId, hud.turnNumber]);
+
+  const canTapAbility =
+    hud.canTriggerAbility &&
+    (mode === 'local_pvp' ||
+      (mode === 'solo_ai' && hud.activeTeam === 'left') ||
+      (mode === 'online' && localTeam === hud.activeTeam));
+
+  const activeWeaponSpec = WEAPONS[hud.selectedWeapon];
+  const windDirLabel = Math.abs(hud.wind) < 0.4 ? 'CALM' : hud.wind > 0 ? '→' : '←';
+
+  return (
+    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between safe-hud-insets">
+      {/* TOP PERIMETER: 3 compact plaques — keeps bottom 100% open & unobstructed */}
+      <div className="flex items-start justify-between gap-1 xl:gap-2 w-full">
+        {/* Top-Left: Maple House Vitality Plaque */}
+        <div
+          className={`pointer-events-auto flex items-center gap-1.5 xl:gap-2.5 px-1.5 xl:px-2.5 py-1 xl:py-1.5 rounded-xl border-2 xl:border-[2.5px] border-[#1e293b] shadow-[0_2px_0_#1e293b] xl:shadow-[0_3px_0_#1e293b] transition-transform shrink-0 ${
+            hud.activeTeam === 'left' ? 'bg-[#fff8eb] scale-[1.01]' : 'bg-[#f6efe2]/95'
+          }`}
+        >
+          <div className="flex flex-col">
+            <span className="font-display text-[11px] xl:text-sm font-extrabold text-[#b9382c] leading-tight whitespace-nowrap">
+              <span className="xl:hidden">Maple</span>
+              <span className="hidden xl:inline">{TEAM_META.left.name}</span>
+            </span>
+            <span className="font-mono-num text-[9px] xl:text-[10px] font-bold text-slate-600 leading-tight whitespace-nowrap">
+              <span className="hidden xl:inline">{hud.leftMapName} · </span>
+              {hud.leftIntegrityPct}%
+            </span>
+          </div>
+          <div className="flex items-center gap-0.5 xl:gap-1">
+            {hud.leftNeighbors.map((n) => (
+              <VitalityPip
+                key={n.id}
+                name={n.name}
+                weaponLabel={WEAPONS[n.signatureWeapon].name}
+                isActive={n.id === hud.activeNeighborId}
+                hp={n.hp}
+                maxHp={n.maxHp}
+                alive={n.alive}
+                teamColor={TEAM_META.left.primary}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Top-Center: Active Turn, Compact Signature Weapon, Live Wind & Timer */}
+        <div className="flex flex-col items-center gap-1 min-w-0">
+          <div className="pointer-events-auto flex items-center gap-1.5 xl:gap-2.5 px-2 xl:px-3 py-1 xl:py-1.5 rounded-xl bg-[#fff8eb] border-2 xl:border-[2.5px] border-[#1e293b] shadow-[0_2px_0_#1e293b] xl:shadow-[0_3px_0_#1e293b]">
+            <div className="flex flex-col items-start min-w-0">
+              <span className="text-[8px] xl:text-[10px] font-bold uppercase tracking-wider text-slate-500 leading-none whitespace-nowrap">
+                T{hud.turnNumber}
+                {hud.mirrorMode ? ' · MIRROR' : ''}
+                {hud.worldSeed ? ` · ${hud.worldSeed}` : ''}
+                {roomCode ? ` · ${roomCode}` : ''}
+              </span>
+              <span
+                className="font-display text-[11px] xl:text-sm font-extrabold leading-tight whitespace-nowrap"
+                style={{ color: TEAM_META[hud.activeTeam].primary }}
+              >
+                {hud.activeNeighborName}
+              </span>
+            </div>
+
+            <div className="h-5 xl:h-6 w-px bg-slate-300 shrink-0" aria-hidden="true" />
+
+            {/* Ultra-compact inline signature weapon badge (never blocks playfield!) */}
+            <div
+              data-testid="active-weapon-card"
+              aria-label={`Active weapon: ${activeWeaponSpec.name} (${hud.activeNeighborName})`}
+              className="flex items-center gap-1 xl:gap-1.5 shrink-0"
+            >
+              <div className="w-5 h-5 xl:w-7 xl:h-7 rounded-md xl:rounded-lg bg-[#1e293b] flex items-center justify-center shrink-0">
+                <WeaponIcon weapon={hud.selectedWeapon} className="w-3.5 h-3.5 xl:w-5 xl:h-5 shrink-0" />
+              </div>
+              <span className="font-display text-[11px] xl:text-sm font-extrabold text-slate-900 leading-tight whitespace-nowrap">
+                {activeWeaponSpec.name}
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Weapon info"
+                aria-expanded={showWeaponTip}
+                title={activeWeaponSpec.role}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setShowWeaponTip((v) => !v);
+                }}
+                className={`w-4 h-4 xl:w-5 xl:h-5 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                  showWeaponTip
+                    ? 'bg-[#1e293b] text-[#fff8eb]'
+                    : 'bg-slate-200/90 hover:bg-slate-300 text-slate-700'
+                }`}
+              >
+                <Info className="w-2.5 h-2.5 xl:w-3 xl:h-3" />
+              </button>
+            </div>
+
+            <div className="h-5 xl:h-6 w-px bg-slate-300 shrink-0" aria-hidden="true" />
+
+            <div className="flex flex-col items-center shrink-0">
+              <span className="text-[8px] xl:text-[10px] font-bold uppercase tracking-wider text-slate-500 leading-none">
+                Wind
+              </span>
+              <span className="font-mono-num text-[11px] xl:text-sm font-bold text-slate-900 leading-tight whitespace-nowrap">
+                {windDirLabel} {Math.abs(hud.wind).toFixed(1)}
+              </span>
+            </div>
+
+            <div className="h-5 xl:h-6 w-px bg-slate-300 shrink-0" aria-hidden="true" />
+
+            <div className="flex flex-col items-center min-w-[22px] xl:min-w-[30px] shrink-0">
+              <span className="text-[8px] xl:text-[10px] font-bold uppercase tracking-wider text-slate-500 leading-none">
+                Time
+              </span>
+              <span
+                className={`font-mono-num text-[11px] xl:text-sm font-bold leading-tight ${
+                  hud.turnTimer <= 6 ? 'text-red-600' : 'text-slate-900'
+                }`}
+              >
+                {hud.turnTimer}s
+              </span>
+            </div>
+          </div>
+
+          {/* Optional on-demand weapon tip popover — hidden by default */}
+          {showWeaponTip && (
+            <div
+              role="tooltip"
+              className="pointer-events-auto max-w-xs sm:max-w-md px-3 py-1.5 rounded-xl bg-[#1e293b]/95 text-[#fff8eb] border-2 border-[#fff8eb]/25 shadow-md text-[11px] sm:text-xs font-semibold text-center leading-snug"
+            >
+              {activeWeaponSpec.role}
+            </div>
+          )}
+
+          {mode === 'online' && localTeam && (
+            <span className="text-[11px] font-bold text-white hud-text-stroke-sm">
+              You play for {TEAM_META[localTeam].name}
+              {hud.activeTeam === localTeam && hud.phase === 'aiming' ? ' — Your Shot!' : ''}
+            </span>
+          )}
+        </div>
+
+        {/* Top-Right: Oak House Plaque + Square Utility Controls */}
+        <div className="flex items-start gap-1 xl:gap-2 shrink-0">
+          <div
+            className={`pointer-events-auto flex items-center gap-1.5 xl:gap-2.5 px-1.5 xl:px-2.5 py-1 xl:py-1.5 rounded-xl border-2 xl:border-[2.5px] border-[#1e293b] shadow-[0_2px_0_#1e293b] xl:shadow-[0_3px_0_#1e293b] transition-transform ${
+              hud.activeTeam === 'right' ? 'bg-[#fff8eb] scale-[1.01]' : 'bg-[#f6efe2]/95'
+            }`}
+          >
+            <div className="flex items-center gap-0.5 xl:gap-1">
+              {hud.rightNeighbors.map((n) => (
+                <VitalityPip
+                  key={n.id}
+                  name={n.name}
+                  weaponLabel={WEAPONS[n.signatureWeapon].name}
+                  isActive={n.id === hud.activeNeighborId}
+                  hp={n.hp}
+                  maxHp={n.maxHp}
+                  alive={n.alive}
+                  teamColor={TEAM_META.right.primary}
+                />
+              ))}
+            </div>
+            <div className="flex flex-col items-end">
+              <span className="font-display text-[11px] xl:text-sm font-extrabold text-[#2563eb] leading-tight whitespace-nowrap">
+                <span className="xl:hidden">Oak</span>
+                <span className="hidden xl:inline">{TEAM_META.right.name}</span>
+              </span>
+              <span className="font-mono-num text-[9px] xl:text-[10px] font-bold text-slate-600 leading-tight whitespace-nowrap">
+                <span className="hidden xl:inline">{hud.rightMapName} · </span>
+                {hud.rightIntegrityPct}%
+              </span>
+            </div>
+          </div>
+
+          {/* Utility Icon Buttons: Mute [M], Pause [P], Restart [R] */}
+          <div className="pointer-events-auto flex items-center gap-1 xl:gap-1.5">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+              title="Mute (M)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMute();
+              }}
+              className="w-7 h-7 xl:w-10 xl:h-10 rounded-lg xl:rounded-xl bg-[#fff8eb] hover:bg-[#f6e7cb] border-2 xl:border-[2.5px] border-[#1e293b] shadow-[0_2px_0_#1e293b] xl:shadow-[0_3px_0_#1e293b] flex items-center justify-center text-slate-900 cursor-pointer active:translate-y-0.5"
+            >
+              {muted ? <VolumeX className="w-3.5 h-3.5 xl:w-4 xl:h-4" /> : <Volume2 className="w-3.5 h-3.5 xl:w-4 xl:h-4" />}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Pause game"
+              title="Pause (P)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onPause();
+              }}
+              className="w-7 h-7 xl:w-10 xl:h-10 rounded-lg xl:rounded-xl bg-[#fff8eb] hover:bg-[#f6e7cb] border-2 xl:border-[2.5px] border-[#1e293b] shadow-[0_2px_0_#1e293b] xl:shadow-[0_3px_0_#1e293b] flex items-center justify-center text-slate-900 cursor-pointer active:translate-y-0.5"
+            >
+              <Pause className="w-3.5 h-3.5 xl:w-4 xl:h-4" />
+            </button>
+
+            {mode !== 'online' && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Restart match"
+                title="Restart (R)"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onRestart();
+                }}
+                className="w-7 h-7 xl:w-10 xl:h-10 rounded-lg xl:rounded-xl bg-[#fff8eb] hover:bg-[#f6e7cb] border-2 xl:border-[2.5px] border-[#1e293b] shadow-[0_2px_0_#1e293b] xl:shadow-[0_3px_0_#1e293b] flex items-center justify-center text-slate-900 cursor-pointer active:translate-y-0.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5 xl:w-4 xl:h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Transient Turn / Action Banner OR Mid-Air Special Action Button */}
+      <div className="flex flex-col items-center justify-center gap-2 my-auto">
+        {hud.bannerText && (
+          <div className="font-display text-2xl sm:text-3xl font-extrabold text-white hud-text-stroke tracking-tight">
+            {hud.bannerText}
+          </div>
+        )}
+
+        {canTapAbility && hud.activeProjectileWeapon && WEAPONS[hud.activeProjectileWeapon].abilityHint && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTriggerAbility();
+            }}
+            className="pointer-events-auto font-display px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl bg-[#f59e0b] hover:bg-[#d97706] text-[#0f172a] font-extrabold text-sm sm:text-base border-[3px] border-[#0f172a] shadow-[0_4px_0_#0f172a] cursor-pointer active:translate-y-0.5"
+          >
+            {WEAPONS[hud.activeProjectileWeapon].abilityHint}
+          </button>
+        )}
+      </div>
+
+      {/* Bottom edge intentionally clear so street, lawns & lower rooms stay 100% unobstructed */}
+      <div className="h-0" aria-hidden="true" />
+    </div>
+  );
+}
