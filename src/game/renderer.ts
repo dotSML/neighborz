@@ -18,9 +18,16 @@ import {
 import type { ParticlePool } from './particles';
 import { WORLD_BIOMES } from './proceduralWorld';
 import {
+  CAMERA_MIN_ZOOM_MULT,
+  CAMERA_ZOOM_STEP,
+  type CameraFocusPreset,
+  clampCameraPanTarget,
+  clampCameraZoomMult,
+  computeCameraFocusTarget,
   computeSlingshotVelocity,
   computeStandingColumnTopY,
   computeSupportedWallpaperSpans,
+  computeZoomAroundPoint,
   hasStructuralSupportAt,
   predictTrajectory,
 } from './rules';
@@ -88,6 +95,144 @@ export class GameRenderer {
   private cachedSunGrad: CanvasGradient | null = null;
   private scorchMarks: Array<{ x: number; radius: number }> = [];
 
+  // Interactive user zoom & pan camera state (1.0 = full-arena fit overview; up to 3.6x close-up)
+  private userZoomMult = CAMERA_MIN_ZOOM_MULT;
+  private userTargetCx = WORLD_WIDTH / 2;
+  private userTargetCy = GROUND_Y - 380;
+  private lastBaseZoom = 0.42;
+  private lastBaseCy = GROUND_Y - 380;
+  private lastMaxHouseH = 980;
+  private lastLeftHouseH = 960;
+  private lastRightHouseH = 960;
+  private lastActiveNeighborId: string | null = null;
+  private lastTurnNumber = -1;
+  private isPanning = false;
+
+  public getUserZoomMult(): number {
+    return this.userZoomMult;
+  }
+
+  public setPanning(active: boolean): void {
+    this.isPanning = active;
+  }
+
+  public resetUserCamera(): void {
+    this.userZoomMult = CAMERA_MIN_ZOOM_MULT;
+    this.userTargetCx = WORLD_WIDTH / 2;
+    this.userTargetCy = this.lastBaseCy;
+    this.isPanning = false;
+  }
+
+  public zoomAtScreenPoint(factor: number, clientX: number, clientY: number, rect: DOMRect): number {
+    const prevZoom = Math.max(0.1, this.lastBaseZoom * this.userZoomMult);
+    const prevCx = this.userZoomMult > 1.03 ? this.userTargetCx : this.camera.targetCx;
+    const prevCy = this.userZoomMult > 1.03 ? this.userTargetCy : this.camera.targetCy;
+
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const anchorWorldX = (sx - this.camera.viewportW / 2) / prevZoom + prevCx;
+    const anchorWorldY = (sy - this.camera.viewportH / 2) / prevZoom + prevCy;
+
+    const nextMult = clampCameraZoomMult(this.userZoomMult * factor);
+    this.userZoomMult = nextMult;
+
+    if (nextMult <= CAMERA_MIN_ZOOM_MULT) {
+      this.userTargetCx = WORLD_WIDTH / 2;
+      this.userTargetCy = this.lastBaseCy;
+      return this.userZoomMult;
+    }
+
+    const nextZoom = this.lastBaseZoom * nextMult;
+    const rawCenter = computeZoomAroundPoint(prevZoom, nextZoom, prevCx, prevCy, anchorWorldX, anchorWorldY);
+    const clamped = clampCameraPanTarget(
+      rawCenter.x,
+      rawCenter.y,
+      nextZoom,
+      this.camera.viewportW,
+      this.camera.viewportH,
+      this.lastMaxHouseH
+    );
+    this.userTargetCx = clamped.x;
+    this.userTargetCy = clamped.y;
+    return this.userZoomMult;
+  }
+
+  public zoomByStep(direction: 1 | -1, snap?: WorldSnapshot | null): number {
+    if (direction > 0 && this.userZoomMult <= 1.03) {
+      // First click on '+' from full overview glides smoothly to a crisp ~1.65x view of the active shooter!
+      return this.focusPreset('shooter', snap, 1.65);
+    }
+    const factor = direction > 0 ? CAMERA_ZOOM_STEP : 1 / CAMERA_ZOOM_STEP;
+    const nextMult = clampCameraZoomMult(this.userZoomMult * factor);
+    this.userZoomMult = nextMult;
+    if (nextMult <= CAMERA_MIN_ZOOM_MULT) {
+      this.userTargetCx = WORLD_WIDTH / 2;
+      this.userTargetCy = this.lastBaseCy;
+      return this.userZoomMult;
+    }
+    const nextZoom = this.lastBaseZoom * nextMult;
+    const clamped = clampCameraPanTarget(
+      this.userTargetCx,
+      this.userTargetCy,
+      nextZoom,
+      this.camera.viewportW,
+      this.camera.viewportH,
+      this.lastMaxHouseH
+    );
+    this.userTargetCx = clamped.x;
+    this.userTargetCy = clamped.y;
+    return this.userZoomMult;
+  }
+
+  public focusPreset(preset: CameraFocusPreset, snap?: WorldSnapshot | null, zoomOverride?: number): number {
+    const activeTeam: TeamId = snap?.hud.activeTeam ?? 'left';
+    const activeNbr = snap?.neighbors.find((n) => n.id === snap.hud.activeNeighborId);
+    const focus = computeCameraFocusTarget(preset, {
+      activeTeam,
+      activeShooterPos: activeNbr ? { x: activeNbr.x, y: activeNbr.y } : null,
+      leftHouseH: this.lastLeftHouseH,
+      rightHouseH: this.lastRightHouseH,
+      baseCy: this.lastBaseCy,
+      defaultZoomMult: zoomOverride ?? (this.userZoomMult > 1.55 ? this.userZoomMult : 2.1),
+    });
+    this.userZoomMult = focus.zoomMult;
+    if (focus.zoomMult <= CAMERA_MIN_ZOOM_MULT) {
+      this.userTargetCx = WORLD_WIDTH / 2;
+      this.userTargetCy = this.lastBaseCy;
+      return this.userZoomMult;
+    }
+    const nextZoom = this.lastBaseZoom * focus.zoomMult;
+    const clamped = clampCameraPanTarget(
+      focus.cx,
+      focus.cy,
+      nextZoom,
+      this.camera.viewportW,
+      this.camera.viewportH,
+      this.lastMaxHouseH
+    );
+    this.userTargetCx = clamped.x;
+    this.userTargetCy = clamped.y;
+    return this.userZoomMult;
+  }
+
+  public panByScreenDelta(dxScreen: number, dyScreen: number): void {
+    if (this.userZoomMult <= CAMERA_MIN_ZOOM_MULT) return;
+    const curZoom = Math.max(0.1, this.camera.zoom);
+    const nextZoom = this.lastBaseZoom * this.userZoomMult;
+    const rawX = this.userTargetCx - dxScreen / curZoom;
+    const rawY = this.userTargetCy - dyScreen / curZoom;
+    const clamped = clampCameraPanTarget(
+      rawX,
+      rawY,
+      nextZoom,
+      this.camera.viewportW,
+      this.camera.viewportH,
+      this.lastMaxHouseH
+    );
+    this.userTargetCx = clamped.x;
+    this.userTargetCy = clamped.y;
+  }
+
   public addTrauma(amount: number): void {
     this.camera.trauma = Math.min(1, this.camera.trauma + amount);
   }
@@ -134,12 +279,23 @@ export class GameRenderer {
 
     const leftSpec = getHouseMapSpec(snap.hud.leftMapId, snap.hud.leftProceduralSeed);
     const rightSpec = getHouseMapSpec(snap.hud.rightMapId, snap.hud.rightProceduralSeed);
-    const maxHouseH = Math.max(leftSpec.footprintHeight ?? 960, rightSpec.footprintHeight ?? 960, 980);
+    const leftHouseH = leftSpec.footprintHeight ?? 960;
+    const rightHouseH = rightSpec.footprintHeight ?? 960;
+    const maxHouseH = Math.max(leftHouseH, rightHouseH, 980);
 
     const baseZoom = this.computeBaseFitZoom(viewportW, viewportH, maxHouseH);
     const tallFrac =
       maxHouseH > 1820 ? 0.456 : maxHouseH > 1520 ? 0.448 : maxHouseH > 1360 ? 0.42 : maxHouseH > 1160 ? 0.39 : 0.34;
     const baseCy = GROUND_Y - (viewportH / baseZoom) * tallFrac;
+    const overviewCy = Math.max(-360, Math.min(GROUND_Y - 380, baseCy));
+
+    this.lastBaseZoom = baseZoom;
+    this.lastBaseCy = overviewCy;
+    this.lastMaxHouseH = maxHouseH;
+    this.lastLeftHouseH = leftHouseH;
+    this.lastRightHouseH = rightHouseH;
+
+    const isZoomedIn = !isTitleMode && this.userZoomMult > 1.03;
 
     if (isTitleMode) {
       // Gentle cinematic parallax sway showcasing both colossal houses & natural landscapes on Title Screen
@@ -147,26 +303,86 @@ export class GameRenderer {
       this.camera.targetZoom = titleZoom;
       this.camera.targetCx = WORLD_WIDTH / 2 + Math.sin(nowSec * 0.25) * 75;
       this.camera.targetCy = GROUND_Y - (viewportH / titleZoom) * (maxHouseH > 1820 ? 0.456 : maxHouseH > 1520 ? 0.448 : maxHouseH > 1360 ? 0.42 : maxHouseH > 1160 ? 0.39 : 0.35);
+      this.lastActiveNeighborId = null;
+      this.lastTurnNumber = -1;
     } else if (snap.projectiles.length > 0) {
-      // Follow lead projectile smoothly even over 18-story spires & stratosphere sky islands
+      // Follow lead projectile smoothly — staying closer when the player has zoomed in!
       const lead = snap.projectiles[0];
-      const followZoom = Math.min(baseZoom * 1.24, 0.78);
-      const halfVisW = viewportW / (2 * followZoom);
-      const minCx = Math.min(WORLD_WIDTH / 2, halfVisW + 40);
-      const maxCx = Math.max(WORLD_WIDTH / 2, WORLD_WIDTH - halfVisW - 40);
-      this.camera.targetCx = Math.max(minCx, Math.min(maxCx, lead.x));
-      this.camera.targetCy = Math.max(-720, Math.min(baseCy, lead.y + 110));
+      const defaultFollowZoom = Math.min(baseZoom * 1.24, 0.78);
+      const followZoom = isZoomedIn
+        ? Math.min(baseZoom * this.userZoomMult, Math.max(defaultFollowZoom, baseZoom * 2.15))
+        : defaultFollowZoom;
+      const clampedFollow = clampCameraPanTarget(
+        lead.x,
+        Math.min(overviewCy, lead.y + 90),
+        followZoom,
+        viewportW,
+        viewportH,
+        maxHouseH
+      );
+      this.camera.targetCx = clampedFollow.x;
+      this.camera.targetCy = clampedFollow.y;
       this.camera.targetZoom = followZoom;
+    } else if (isZoomedIn) {
+      // Preserve player's chosen zoom & pan! If a new turn switches to an off-screen shooter, smoothly glide to them.
+      const turnChanged =
+        snap.hud.turnNumber !== this.lastTurnNumber || snap.hud.activeNeighborId !== this.lastActiveNeighborId;
+      if (turnChanged && !this.isPanning) {
+        const activeNbr = snap.neighbors.find((n) => n.id === snap.hud.activeNeighborId);
+        if (activeNbr) {
+          const targetZoom = baseZoom * this.userZoomMult;
+          const halfVisW = viewportW / (2 * targetZoom);
+          const halfVisH = viewportH / (2 * targetZoom);
+          const offX = Math.abs(activeNbr.x - this.userTargetCx) > halfVisW * 0.68;
+          const offY = Math.abs(activeNbr.y - this.userTargetCy) > halfVisH * 0.68;
+          if (offX || offY) {
+            const dir = activeNbr.team === 'left' ? 1 : -1;
+            const recentered = clampCameraPanTarget(
+              activeNbr.x + dir * 210,
+              activeNbr.y - 45,
+              targetZoom,
+              viewportW,
+              viewportH,
+              maxHouseH
+            );
+            this.userTargetCx = recentered.x;
+            this.userTargetCy = recentered.y;
+          }
+        }
+      }
+      this.lastTurnNumber = snap.hud.turnNumber;
+      this.lastActiveNeighborId = snap.hud.activeNeighborId;
+
+      const targetZoom = baseZoom * this.userZoomMult;
+      const clamped = clampCameraPanTarget(
+        this.userTargetCx,
+        this.userTargetCy,
+        targetZoom,
+        viewportW,
+        viewportH,
+        maxHouseH
+      );
+      this.userTargetCx = clamped.x;
+      this.userTargetCy = clamped.y;
+      this.camera.targetZoom = targetZoom;
+      this.camera.targetCx = clamped.x;
+      this.camera.targetCy = clamped.y;
     } else {
       // Overview framing showing both full houses / sky cities / center landmarks cleanly below the top HUD bar
       this.camera.targetZoom = baseZoom;
       this.camera.targetCx = WORLD_WIDTH / 2;
-      this.camera.targetCy = Math.max(-360, Math.min(GROUND_Y - 380, baseCy));
+      this.camera.targetCy = overviewCy;
+      this.userTargetCx = WORLD_WIDTH / 2;
+      this.userTargetCy = overviewCy;
+      this.lastTurnNumber = snap.hud.turnNumber;
+      this.lastActiveNeighborId = snap.hud.activeNeighborId;
     }
 
-    // Frame-rate independent exponential spring damping (smooth at 60Hz, 120Hz, 240Hz!)
-    const posAlpha = 1 - Math.exp(-5.8 * dt);
-    const zoomAlpha = 1 - Math.exp(-4.6 * dt);
+    // Frame-rate independent exponential spring damping (extra snappy during active pan/zoom!)
+    const posSpeed = this.isPanning ? 26 : isZoomedIn ? 9.5 : 5.8;
+    const zoomSpeed = isZoomedIn ? 10.5 : 4.6;
+    const posAlpha = 1 - Math.exp(-posSpeed * dt);
+    const zoomAlpha = 1 - Math.exp(-zoomSpeed * dt);
     this.camera.cx += (this.camera.targetCx - this.camera.cx) * posAlpha;
     this.camera.cy += (this.camera.targetCy - this.camera.cy) * posAlpha;
     this.camera.zoom += (this.camera.targetZoom - this.camera.zoom) * zoomAlpha;

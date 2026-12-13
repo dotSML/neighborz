@@ -1,6 +1,7 @@
-import { Info, Pause, RotateCcw, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Hand, Info, Pause, RotateCcw, Sparkles, Volume2, VolumeX, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { TEAM_META, WEAPONS } from '../game/constants';
+import { CAMERA_MAX_ZOOM_MULT } from '../game/rules';
 import type { GameMode, HudSnapshot, TeamId } from '../game/types';
 import { VitalityPip, WeaponIcon } from './GameIcons';
 
@@ -10,6 +11,12 @@ interface GameHudProps {
   localTeam: TeamId | null;
   roomCode: string | null;
   muted: boolean;
+  zoomMult: number;
+  panMode: boolean;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onToggleZoom: () => void;
+  onTogglePanMode: () => void;
   onTriggerAbility: () => void;
   onToggleMute: () => void;
   onPause: () => void;
@@ -22,12 +29,20 @@ export function GameHud({
   localTeam,
   roomCode,
   muted,
+  zoomMult,
+  panMode,
+  onZoomIn,
+  onZoomOut,
+  onToggleZoom,
+  onTogglePanMode,
   onTriggerAbility,
   onToggleMute,
   onPause,
   onRestart,
 }: GameHudProps) {
   const [showWeaponTip, setShowWeaponTip] = useState(false);
+  const isZoomedIn = zoomMult > 1.03;
+  const isMaxZoom = zoomMult >= CAMERA_MAX_ZOOM_MULT - 0.04;
 
   // Auto-collapse optional weapon tooltip whenever the turn / neighbor switches
   useEffect(() => {
@@ -309,8 +324,84 @@ export function GameHud({
         )}
       </div>
 
-      {/* Bottom edge intentionally clear so street, lawns & lower rooms stay 100% unobstructed */}
-      <div className="h-0" aria-hidden="true" />
+      {/* Bottom-right ultra-compact Camera Zoom & Pan dock — leaves bottom-left and center 100% open */}
+      <div className="flex items-end justify-end w-full pointer-events-none">
+        <div
+          data-testid="zoom-controls"
+          className="pointer-events-auto flex items-center gap-1 p-1 rounded-xl bg-[#fff8eb] border-2 xl:border-[2.5px] border-[#1e293b] shadow-[0_2px_0_#1e293b] xl:shadow-[0_3px_0_#1e293b]"
+        >
+          {isZoomedIn && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={panMode ? 'Switch back to slingshot aim' : 'Pan camera mode'}
+              aria-pressed={panMode}
+              title={panMode ? 'Pan Mode ON (H) · Click to Aim' : 'Pan Camera (H) · or Right-Drag / Shift-Drag'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTogglePanMode();
+              }}
+              className={`h-7 xl:h-8 px-1.5 xl:px-2 rounded-lg border-2 border-[#1e293b] flex items-center gap-1 text-[11px] xl:text-xs font-display font-extrabold cursor-pointer active:translate-y-0.5 transition-colors ${
+                panMode
+                  ? 'bg-[#f59e0b] text-[#0f172a]'
+                  : 'bg-[#f6efe2] hover:bg-[#f6e7cb] text-slate-800'
+              }`}
+            >
+              <Hand className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{panMode ? 'Panning' : 'Pan'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Zoom out"
+            title="Zoom Out (-)"
+            disabled={!isZoomedIn}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onZoomOut();
+            }}
+            className="w-7 h-7 xl:w-8 xl:h-8 rounded-lg bg-[#f6efe2] hover:bg-[#f6e7cb] disabled:opacity-40 disabled:pointer-events-none text-slate-900 flex items-center justify-center cursor-pointer active:translate-y-0.5"
+          >
+            <ZoomOut className="w-3.5 h-3.5 xl:w-4 xl:h-4" />
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="zoom-readout"
+            aria-label={isZoomedIn ? 'Reset zoom to fit arena' : 'Zoom in close-up'}
+            title={isZoomedIn ? 'Reset to Full View (0 or Z)' : 'Quick Close-Up (Z)'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleZoom();
+            }}
+            className={`h-7 xl:h-8 min-w-[44px] xl:min-w-[50px] px-1.5 rounded-lg font-mono-num text-[11px] xl:text-xs font-extrabold cursor-pointer active:translate-y-0.5 transition-colors ${
+              isZoomedIn
+                ? 'bg-[#1e293b] text-[#fff8eb] hover:bg-slate-800'
+                : 'bg-[#f6efe2] text-slate-900 hover:bg-[#f6e7cb]'
+            }`}
+          >
+            {zoomMult.toFixed(1)}x
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Zoom in"
+            title="Zoom In (+ or Scroll)"
+            disabled={isMaxZoom}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onZoomIn();
+            }}
+            className="w-7 h-7 xl:w-8 xl:h-8 rounded-lg bg-[#f6efe2] hover:bg-[#f6e7cb] disabled:opacity-40 disabled:pointer-events-none text-slate-900 flex items-center justify-center cursor-pointer active:translate-y-0.5"
+          >
+            <ZoomIn className="w-3.5 h-3.5 xl:w-4 xl:h-4" />
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

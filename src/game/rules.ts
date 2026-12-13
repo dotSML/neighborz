@@ -1,8 +1,10 @@
 import {
   GRAVITY_Y,
   GROUND_Y,
+  LEFT_HOUSE_X,
   MAX_PULL_DISTANCE,
   MIN_PULL_DISTANCE,
+  RIGHT_HOUSE_X,
   WEAPONS,
   WORLD_WIDTH,
 } from './constants.ts';
@@ -1693,4 +1695,120 @@ export function computeStandingColumnTopY(
   }
   return highestTop;
 }
+
+export const CAMERA_MIN_ZOOM_MULT = 1.0;
+export const CAMERA_MAX_ZOOM_MULT = 3.6;
+export const CAMERA_ZOOM_STEP = 1.28;
+
+export type CameraFocusPreset = 'overview' | 'left' | 'right' | 'shooter';
+
+/**
+ * Clamps a user zoom multiplier cleanly between 1.0x (full arena overview) and 3.6x close-up,
+ * snapping values very close to 1.0x back to exact 1.0 so overview framing cleanly re-engages.
+ */
+export function clampCameraZoomMult(mult: number): number {
+  if (!Number.isFinite(mult) || mult <= 1.03) return CAMERA_MIN_ZOOM_MULT;
+  return Math.min(CAMERA_MAX_ZOOM_MULT, Math.round(mult * 1000) / 1000);
+}
+
+/**
+ * Computes the new camera center (cx, cy) so that zooming from `currentZoom` to `nextZoom`
+ * keeps the exact world point `(anchorWorldX, anchorWorldY)` pinned under the user's cursor or pinch midpoint.
+ */
+export function computeZoomAroundPoint(
+  currentZoom: number,
+  nextZoom: number,
+  currentCx: number,
+  currentCy: number,
+  anchorWorldX: number,
+  anchorWorldY: number
+): Vec2 {
+  const safeCur = Math.max(0.05, currentZoom);
+  const safeNext = Math.max(0.05, nextZoom);
+  const ratio = safeCur / safeNext;
+  return {
+    x: anchorWorldX - (anchorWorldX - currentCx) * ratio,
+    y: anchorWorldY - (anchorWorldY - currentCy) * ratio,
+  };
+}
+
+/**
+ * Clamps a zoomed camera center cleanly within playable world bounds (houses, sky towers, and lawn ground)
+ * so panning can never drift off into empty void.
+ */
+export function clampCameraPanTarget(
+  cx: number,
+  cy: number,
+  zoom: number,
+  viewportW: number,
+  viewportH: number,
+  maxHouseH = 980
+): Vec2 {
+  const safeZoom = Math.max(0.1, zoom);
+  const halfVisW = viewportW / (2 * safeZoom);
+  const halfVisH = viewportH / (2 * safeZoom);
+
+  const worldLeft = -140;
+  const worldRight = WORLD_WIDTH + 140;
+  const minCx = worldLeft + halfVisW;
+  const maxCx = worldRight - halfVisW;
+  const clampedX = minCx > maxCx ? WORLD_WIDTH / 2 : Math.max(minCx, Math.min(maxCx, cx));
+
+  const worldTop = Math.min(-260, GROUND_Y - maxHouseH - 420);
+  const worldBottom = GROUND_Y + 260;
+  const minCy = worldTop + halfVisH;
+  const maxCy = worldBottom - halfVisH;
+  const clampedY = minCy > maxCy ? (worldTop + worldBottom) * 0.5 : Math.max(minCy, Math.min(maxCy, cy));
+
+  return { x: clampedX, y: clampedY };
+}
+
+/**
+ * Computes target zoom multiplier and world focus coordinates for quick camera views
+ * (Overview Fit, Maple House close-up, Oak House close-up, or Active Shooter close-up).
+ */
+export function computeCameraFocusTarget(
+  preset: CameraFocusPreset,
+  opts: {
+    activeTeam: TeamId;
+    activeShooterPos?: Vec2 | null;
+    leftHouseH?: number;
+    rightHouseH?: number;
+    baseCy: number;
+    defaultZoomMult?: number;
+  }
+): { zoomMult: number; cx: number; cy: number } {
+  if (preset === 'overview') {
+    return { zoomMult: CAMERA_MIN_ZOOM_MULT, cx: WORLD_WIDTH / 2, cy: opts.baseCy };
+  }
+  const targetMult = clampCameraZoomMult(opts.defaultZoomMult ?? 2.15);
+  if (preset === 'left') {
+    const h = opts.leftHouseH ?? 920;
+    return {
+      zoomMult: targetMult,
+      cx: LEFT_HOUSE_X + 110,
+      cy: GROUND_Y - Math.min(440, h * 0.36),
+    };
+  }
+  if (preset === 'right') {
+    const h = opts.rightHouseH ?? 920;
+    return {
+      zoomMult: targetMult,
+      cx: RIGHT_HOUSE_X - 110,
+      cy: GROUND_Y - Math.min(440, h * 0.36),
+    };
+  }
+  // 'shooter': center on active neighbor biased slightly toward the center street for clear slingshot aiming
+  const dir = opts.activeTeam === 'left' ? 1 : -1;
+  const shooter = opts.activeShooterPos ?? {
+    x: opts.activeTeam === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X,
+    y: GROUND_Y - 220,
+  };
+  return {
+    zoomMult: targetMult,
+    cx: shooter.x + dir * 220,
+    cy: shooter.y - 50,
+  };
+}
+
 
