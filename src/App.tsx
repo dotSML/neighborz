@@ -159,6 +159,28 @@ export default function App() {
     weapon: 'cow',
   });
 
+  // Pointer drag state for camera panning (right-drag, middle-drag, Shift-drag, or Pan Hand mode)
+  const panDragRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    lastX: number;
+    lastY: number;
+  }>({
+    active: false,
+    pointerId: null,
+    lastX: 0,
+    lastY: 0,
+  });
+
+  // Active touch pointers for two-finger pinch-to-zoom & pan
+  const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ active: boolean; prevDist: number; prevMidX: number; prevMidY: number }>({
+    active: false,
+    prevDist: 0,
+    prevMidX: 0,
+    prevMidY: 0,
+  });
+
   // Keyboard aim state (for desktop keyboard-only aiming)
   const kbAimRef = useRef<{ active: boolean; angleDeg: number; power: number }>({
     active: false,
@@ -173,6 +195,10 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [frozenStats, setFrozenStats] = useState<MatchStats | null>(null);
   const [muted, setMuted] = useState(false);
+  const [zoomMult, setZoomMult] = useState(1);
+  const [panMode, setPanMode] = useState(false);
+  const panModeRef = useRef(false);
+  const lastZoomDisplayRef = useRef(1);
 
   // Worlds, Templates & Seed settings (persisted cleanly)
   const [initialMapSettings] = useState(() => loadSavedMapSettings());
@@ -205,6 +231,70 @@ export default function App() {
     document.body.dataset.state = next;
     setScreen(next);
   }, []);
+
+  const syncZoomDisplay = useCallback((rawMult: number) => {
+    const rounded = rawMult <= 1.03 ? 1 : Math.round(rawMult * 10) / 10;
+    if (rounded !== lastZoomDisplayRef.current) {
+      lastZoomDisplayRef.current = rounded;
+      setZoomMult(rounded);
+    }
+    if (rounded <= 1 && panModeRef.current) {
+      panModeRef.current = false;
+      setPanMode(false);
+    }
+  }, []);
+
+  const getCurrentSnapshot = useCallback((): WorldSnapshot | null => {
+    if (modeRef.current === 'online') {
+      return netRef.current?.getInterpolatedSnapshot(performance.now(), null) ?? null;
+    }
+    return simRef.current?.getSnapshot(1) ?? null;
+  }, []);
+
+  const handleZoomIn = useCallback(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || screenRef.current !== 'playing') return;
+    const next = renderer.zoomByStep(1, getCurrentSnapshot());
+    syncZoomDisplay(next);
+  }, [getCurrentSnapshot, syncZoomDisplay]);
+
+  const handleZoomOut = useCallback(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || screenRef.current !== 'playing') return;
+    const next = renderer.zoomByStep(-1, getCurrentSnapshot());
+    syncZoomDisplay(next);
+  }, [getCurrentSnapshot, syncZoomDisplay]);
+
+  const handleResetZoom = useCallback(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.resetUserCamera();
+    syncZoomDisplay(1);
+  }, [syncZoomDisplay]);
+
+  const handleToggleZoom = useCallback(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || screenRef.current !== 'playing') return;
+    if (renderer.getUserZoomMult() > 1.03) {
+      renderer.resetUserCamera();
+      syncZoomDisplay(1);
+    } else {
+      const next = renderer.focusPreset('shooter', getCurrentSnapshot(), 2.1);
+      syncZoomDisplay(next);
+    }
+  }, [getCurrentSnapshot, syncZoomDisplay]);
+
+  const handleTogglePanMode = useCallback(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || screenRef.current !== 'playing') return;
+    if (!panModeRef.current && renderer.getUserZoomMult() <= 1.03) {
+      const next = renderer.focusPreset('shooter', getCurrentSnapshot(), 1.85);
+      syncZoomDisplay(next);
+    }
+    const nextPan = !panModeRef.current;
+    panModeRef.current = nextPan;
+    setPanMode(nextPan);
+  }, [getCurrentSnapshot, syncZoomDisplay]);
 
   const canLocalControl = useCallback((snap: WorldSnapshot): boolean => {
     if (screenRef.current !== 'playing') return false;
@@ -405,11 +495,16 @@ export default function App() {
       setShowMapModal(false);
       setFrozenStats(null);
       dragRef.current.active = false;
+      panDragRef.current.active = false;
+      pinchRef.current.active = false;
+      activeTouchesRef.current.clear();
       kbAimRef.current.active = false;
       keysHeldRef.current.clear();
 
       particlesRef.current?.clear();
       rendererRef.current?.clearScorchMarks();
+      rendererRef.current?.resetUserCamera();
+      syncZoomDisplay(1);
       simRef.current?.resetWorld({
         ambientPreview: false,
         aiTeams: nextMode === 'solo_ai' ? { left: false, right: true } : { left: false, right: false },
@@ -440,11 +535,16 @@ export default function App() {
       setOnlineRoom(null);
     }
     dragRef.current.active = false;
+    panDragRef.current.active = false;
+    pinchRef.current.active = false;
+    activeTouchesRef.current.clear();
     kbAimRef.current.active = false;
     keysHeldRef.current.clear();
     setFrozenStats(null);
     particlesRef.current?.clear();
     rendererRef.current?.clearScorchMarks();
+    rendererRef.current?.resetUserCamera();
+    syncZoomDisplay(1);
     modeRef.current = 'solo_ai';
     setMode('solo_ai');
     simRef.current?.resetWorld({
@@ -538,9 +638,14 @@ export default function App() {
         setShowOnlineModal(false);
         setFrozenStats(null);
         dragRef.current.active = false;
+        panDragRef.current.active = false;
+        pinchRef.current.active = false;
+        activeTouchesRef.current.clear();
         kbAimRef.current.active = false;
         particles.clear();
         renderer.clearScorchMarks();
+        renderer.resetUserCamera();
+        syncZoomDisplay(1);
         lastHudSigRef.current = hudSignature(snap.hud);
         setHud(snap.hud);
         syncBodyState('playing');
@@ -803,9 +908,26 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(frame);
 
+    // Non-passive wheel listener for silky cursor-anchored zoom (mouse wheel + trackpad pinch)
+    const onCanvasWheel = (e: WheelEvent) => {
+      if (screenRef.current !== 'playing' || !canvas) return;
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const clampedDelta = Math.max(-160, Math.min(160, e.deltaY));
+      const sensitivity = e.ctrlKey ? 0.0085 : 0.0019;
+      const factor = Math.exp(-clampedDelta * sensitivity);
+      const next = renderer.zoomAtScreenPoint(factor, e.clientX, e.clientY, rect);
+      syncZoomDisplay(next);
+    };
+    canvas?.addEventListener('wheel', onCanvasWheel, { passive: false });
+
     // Clear held inputs on blur / visibility change (never auto-pause on blur)
     const releaseInputs = () => {
       keysHeldRef.current.clear();
+      panDragRef.current.active = false;
+      pinchRef.current.active = false;
+      activeTouchesRef.current.clear();
+      renderer.setPanning(false);
       if (dragRef.current.active) {
         dragRef.current.active = false;
         sim.setAimPreview(null);
@@ -817,6 +939,7 @@ export default function App() {
     return () => {
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      canvas?.removeEventListener('wheel', onCanvasWheel);
       window.removeEventListener('resize', onOrientationOrResize);
       window.removeEventListener('orientationchange', onOrientationOrResize);
       window.visualViewport?.removeEventListener('resize', onOrientationOrResize);
@@ -824,7 +947,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', releaseInputs);
       net.disconnect();
     };
-  }, [canLocalControl, processEvents, startLocalMatch, syncBodyState]);
+  }, [canLocalControl, processEvents, startLocalMatch, syncBodyState, syncZoomDisplay]);
 
   // Keyboard shortcuts listener
   useEffect(() => {
@@ -863,6 +986,36 @@ export default function App() {
       }
 
       if (screenRef.current !== 'playing') return;
+
+      if (e.code === 'Equal' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        handleZoomIn();
+        return;
+      }
+
+      if (e.code === 'Minus' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        handleZoomOut();
+        return;
+      }
+
+      if (e.code === 'Digit0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        handleResetZoom();
+        return;
+      }
+
+      if (e.code === 'KeyZ' && !e.repeat) {
+        e.preventDefault();
+        handleToggleZoom();
+        return;
+      }
+
+      if (e.code === 'KeyH' && !e.repeat) {
+        e.preventDefault();
+        handleTogglePanMode();
+        return;
+      }
 
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
@@ -912,20 +1065,70 @@ export default function App() {
     canLocalControl,
     canLocalTriggerAbility,
     handlePauseToggle,
+    handleResetZoom,
     handleRestart,
     handleToggleMute,
+    handleTogglePanMode,
+    handleToggleZoom,
     handleTriggerAbility,
+    handleZoomIn,
+    handleZoomOut,
     showMapModal,
     showOnlineModal,
     startLocalMatch,
   ]);
 
-  // Pointer drag-anywhere slingshot aiming + mid-air tap special
+  // Pointer drag-anywhere slingshot aiming + mid-air tap special + pinch-zoom & camera panning
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (screenRef.current !== 'playing') return;
     const canvas = canvasRef.current;
     const renderer = rendererRef.current;
     if (!canvas || !renderer) return;
+
+    // Track multi-touch pointers for seamless two-finger pinch-to-zoom & pan
+    if (e.pointerType === 'touch') {
+      activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouchesRef.current.size === 2) {
+        // Cancel any single-finger aim drag cleanly without firing!
+        if (dragRef.current.active) {
+          dragRef.current.active = false;
+          dragRef.current.pointerId = null;
+          if (modeRef.current === 'online') netRef.current?.sendAim(null);
+          else simRef.current?.setAimPreview(null);
+        }
+        panDragRef.current.active = false;
+        const pts = Array.from(activeTouchesRef.current.values());
+        pinchRef.current = {
+          active: true,
+          prevDist: Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+          prevMidX: (pts[0].x + pts[1].x) * 0.5,
+          prevMidY: (pts[0].y + pts[1].y) * 0.5,
+        };
+        renderer.setPanning(true);
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+
+    // Right-click drag, Middle-click drag, Shift+Left drag, or Pan-Hand Mode drags the zoomed camera!
+    const wantsPan =
+      e.button === 2 ||
+      e.button === 1 ||
+      (e.button === 0 && e.shiftKey) ||
+      (e.button === 0 && panModeRef.current);
+    if (wantsPan) {
+      if (renderer.getUserZoomMult() > 1.03) {
+        canvas.setPointerCapture(e.pointerId);
+        renderer.setPanning(true);
+        panDragRef.current = {
+          active: true,
+          pointerId: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+        };
+      }
+      return;
+    }
 
     const snap =
       modeRef.current === 'online'
@@ -966,11 +1169,47 @@ export default function App() {
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current;
-    if (!drag.active || drag.pointerId !== e.pointerId) return;
     const canvas = canvasRef.current;
     const renderer = rendererRef.current;
     if (!canvas || !renderer) return;
+
+    // Two-finger pinch-to-zoom & pan on touchscreens
+    if (e.pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
+      activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinchRef.current.active && activeTouchesRef.current.size >= 2) {
+        const pts = Array.from(activeTouchesRef.current.values());
+        const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        const dx = midX - pinchRef.current.prevMidX;
+        const dy = midY - pinchRef.current.prevMidY;
+        const factor = dist / Math.max(12, pinchRef.current.prevDist);
+
+        renderer.panByScreenDelta(dx, dy);
+        const rect = canvas.getBoundingClientRect();
+        const next = renderer.zoomAtScreenPoint(factor, midX, midY, rect);
+        syncZoomDisplay(next);
+
+        pinchRef.current.prevDist = dist;
+        pinchRef.current.prevMidX = midX;
+        pinchRef.current.prevMidY = midY;
+        return;
+      }
+    }
+
+    // Active mouse / hand-mode camera panning
+    const pan = panDragRef.current;
+    if (pan.active && pan.pointerId === e.pointerId) {
+      const dx = e.clientX - pan.lastX;
+      const dy = e.clientY - pan.lastY;
+      pan.lastX = e.clientX;
+      pan.lastY = e.clientY;
+      renderer.panByScreenDelta(dx, dy);
+      return;
+    }
+
+    const drag = dragRef.current;
+    if (!drag.active || drag.pointerId !== e.pointerId) return;
 
     const rect = canvas.getBoundingClientRect();
     const worldPt = renderer.screenToWorld(e.clientX, e.clientY, rect);
@@ -1012,6 +1251,22 @@ export default function App() {
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') {
+      activeTouchesRef.current.delete(e.pointerId);
+      if (pinchRef.current.active && activeTouchesRef.current.size < 2) {
+        pinchRef.current.active = false;
+        rendererRef.current?.setPanning(false);
+      }
+    }
+
+    const pan = panDragRef.current;
+    if (pan.active && pan.pointerId === e.pointerId) {
+      pan.active = false;
+      pan.pointerId = null;
+      rendererRef.current?.setPanning(false);
+      return;
+    }
+
     const drag = dragRef.current;
     if (!drag.active || drag.pointerId !== e.pointerId) return;
     drag.active = false;
@@ -1046,7 +1301,10 @@ export default function App() {
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className="block w-full h-full cursor-crosshair touch-none"
+          onContextMenu={(e) => e.preventDefault()}
+          className={`block w-full h-full touch-none ${
+            panMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+          }`}
         />
       </div>
 
@@ -1094,6 +1352,12 @@ export default function App() {
           localTeam={localTeamRef.current}
           roomCode={mode === 'online' ? onlineRoom?.code ?? null : null}
           muted={muted}
+          zoomMult={zoomMult}
+          panMode={panMode}
+          onZoomIn={handleZoomIn}
+          onZoomOut={handleZoomOut}
+          onToggleZoom={handleToggleZoom}
+          onTogglePanMode={handleTogglePanMode}
           onTriggerAbility={handleTriggerAbility}
           onToggleMute={handleToggleMute}
           onPause={handlePauseToggle}

@@ -113,7 +113,7 @@ export function TitleOverlay({
 
       {/* Bottom safe margin: single flat borderless inline control hint */}
       <p className="text-center text-[11px] sm:text-sm font-semibold text-white hud-text-stroke-sm tracking-wide">
-        Drag Anywhere to Aim &amp; Fire · Each Neighbor Has Their Own Weapon · Space Special · P Pause
+        Drag Anywhere to Aim &amp; Fire · Scroll / + - Zoom · Space Special · P Pause
       </p>
     </div>
   );

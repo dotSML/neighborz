@@ -5,14 +5,20 @@ import {
   calculateImpactDamage,
   calculateNeighborImpactDamage,
   calculateNeighborPinCrushDamage,
+  CAMERA_MAX_ZOOM_MULT,
+  CAMERA_MIN_ZOOM_MULT,
+  clampCameraPanTarget,
+  clampCameraZoomMult,
   closestPointOnOBB,
   computeAerodynamicAngularVelocity,
   computeBeamFracture,
   computeBlastOcclusionFactor,
   computeBumperBounce,
+  computeCameraFocusTarget,
   computeJointStrain,
   computeMagnusForce,
   computePortalExit,
+  computeZoomAroundPoint,
   computeShockwaveStep,
   computeAiPull,
   computeSlingshotVelocity,
@@ -2607,9 +2613,56 @@ test('reactive house surprises (firework stash, steam boiler, bell gong, crystal
   assert.ok(turn3Evs.some((e) => e.type === 'anomaly_start'), 'Activating anomaly must emit anomaly_start event');
 });
 
+test('camera zoom & pan pure math clamps zoom cleanly, preserves cursor anchor, and bounds panning', () => {
+  // 1. Zoom multiplier clamping & snap-to-1.0 behavior
+  assert.equal(clampCameraZoomMult(0.5), CAMERA_MIN_ZOOM_MULT);
+  assert.equal(clampCameraZoomMult(1.02), CAMERA_MIN_ZOOM_MULT);
+  assert.equal(clampCameraZoomMult(2.25), 2.25);
+  assert.equal(clampCameraZoomMult(9.0), CAMERA_MAX_ZOOM_MULT);
+  assert.equal(clampCameraZoomMult(Number.NaN), CAMERA_MIN_ZOOM_MULT);
 
+  // 2. Cursor-anchored zoom keeps exact world point under the same screen offset
+  const curZoom = 0.35;
+  const nextZoom = 0.7;
+  const curCx = 2200;
+  const curCy = 860;
+  const anchorX = 3300;
+  const anchorY = 1120;
+  const nextCenter = computeZoomAroundPoint(curZoom, nextZoom, curCx, curCy, anchorX, anchorY);
+  const screenOffsetBeforeX = (anchorX - curCx) * curZoom;
+  const screenOffsetAfterX = (anchorX - nextCenter.x) * nextZoom;
+  const screenOffsetBeforeY = (anchorY - curCy) * curZoom;
+  const screenOffsetAfterY = (anchorY - nextCenter.y) * nextZoom;
+  assert.ok(Math.abs(screenOffsetAfterX - screenOffsetBeforeX) < 1e-6, 'Anchor X must stay pinned on screen');
+  assert.ok(Math.abs(screenOffsetAfterY - screenOffsetBeforeY) < 1e-6, 'Anchor Y must stay pinned on screen');
 
+  // 3. Pan clamping keeps zoomed camera inside playable world horizontally and vertically
+  const clampedLeft = clampCameraPanTarget(-5000, 900, 0.85, 1440, 900, 980);
+  assert.ok(clampedLeft.x > 0 && clampedLeft.x < 1000, `Left pan should clamp cleanly inside world, got ${clampedLeft.x}`);
+  const clampedRight = clampCameraPanTarget(9000, 900, 0.85, 1440, 900, 980);
+  assert.ok(clampedRight.x < 4400 && clampedRight.x > 3400, `Right pan should clamp cleanly inside world, got ${clampedRight.x}`);
+  const clampedLow = clampCameraPanTarget(2200, 5000, 0.85, 1440, 900, 980);
+  assert.ok(clampedLow.y <= GROUND_Y + 260, 'Vertical pan should not go far underground');
+  const clampedHigh = clampCameraPanTarget(2200, -5000, 0.85, 1440, 900, 1850);
+  assert.ok(clampedHigh.y >= GROUND_Y - 1850 - 420, 'Vertical pan should allow viewing 18-story spire tops without flying into void');
 
+  // 4. Quick-focus presets target overview, left house, right house, and active shooter cleanly
+  const ov = computeCameraFocusTarget('overview', { activeTeam: 'left', baseCy: 780 });
+  assert.equal(ov.zoomMult, 1.0);
+  assert.equal(ov.cx, 2200);
 
+  const leftFocus = computeCameraFocusTarget('left', { activeTeam: 'left', baseCy: 780, leftHouseH: 960 });
+  assert.ok(leftFocus.zoomMult > 1.5);
+  assert.ok(leftFocus.cx < 1500, 'Left focus should center near Maple House');
 
+  const rightFocus = computeCameraFocusTarget('right', { activeTeam: 'left', baseCy: 780, rightHouseH: 960 });
+  assert.ok(rightFocus.zoomMult > 1.5);
+  assert.ok(rightFocus.cx > 2900, 'Right focus should center near Oak House');
 
+  const shooterFocus = computeCameraFocusTarget('shooter', {
+    activeTeam: 'left',
+    activeShooterPos: { x: 1100, y: 1200 },
+    baseCy: 780,
+  });
+  assert.ok(shooterFocus.cx > 1100 && shooterFocus.cx < 1600, 'Shooter focus should frame shooter biased slightly toward street');
+});
