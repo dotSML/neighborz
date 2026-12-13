@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  MATERIAL_PROPS,
+  MATTER_COLLISION_VEL_SCALE,
+  computeNormalizedCollisionRelSpeed,
+  getBlockInitialHp,
+  getMaterialBlastOcclusion,
+} from './materials.ts';
+import {
+  COUCH_BOUNCE,
+  GAS_GRILL_BLAST,
+  computeCouchBounceVelocity,
+  isElectricProp,
+  shouldRicochetOffSteel,
+} from './props.ts';
+import {
+  DEFAULT_SETTLE_HARD_TIMEOUT,
+  evaluateSettleStep,
+  pickNextRoundRobinNeighbor,
+} from './turnState.ts';
+import { NeighborhoodSimulation } from '../simulation.ts';
+
+test('Phase 1: reinforced steel has distinct high HP, blast shielding, and ricochet rules', () => {
+  assert.ok(MATERIAL_PROPS.steel.hp >= 900);
+  assert.ok(MATERIAL_PROPS.steel.damageResist > MATERIAL_PROPS.brick.damageResist);
+  assert.ok(getMaterialBlastOcclusion('steel') < getMaterialBlastOcclusion('brick'));
+  assert.equal(getBlockInitialHp('steel'), MATERIAL_PROPS.steel.hp);
+  assert.equal(shouldRicochetOffSteel('steel', 'boulder', 10), true);
+  assert.equal(shouldRicochetOffSteel('wood', 'boulder', 10), false);
+});
+
+test('Phase 1: Matter 120Hz collision velocity normalization doubles raw 8.33ms displacement speed', () => {
+  assert.equal(MATTER_COLLISION_VEL_SCALE, 2);
+  const rel = computeNormalizedCollisionRelSpeed({ x: 3, y: 0 }, { x: 0, y: 4 });
+  assert.equal(rel, 10);
+});
+
+test('Phase 1: round-robin shooter picker never skips surviving teammates after a death', () => {
+  const fullRoster = [
+    { id: 'n0', index: 0, alive: true },
+    { id: 'n1', index: 1, alive: true },
+    { id: 'n2', index: 2, alive: true },
+  ];
+  const first = pickNextRoundRobinNeighbor(fullRoster, null);
+  assert.equal(first?.id, 'n0');
+
+  // Suppose n0 fired (lastShooterIndex = 0) and then died before the next turn:
+  const afterDeath = fullRoster.filter((n) => n.id !== 'n0');
+  const next = pickNextRoundRobinNeighbor(afterDeath, 0);
+  assert.equal(next?.id, 'n1', 'n1 must NOT be skipped when n0 dies');
+});
+
+test('Phase 1: settle evaluator re-enters flying on late fuses and respects hard safety timeout', () => {
+  const lateFuse = evaluateSettleStep(
+    {
+      activeProjectiles: 0,
+      activeShockwaves: 0,
+      activeFuses: 1,
+      maxRollingBoulderSpeed: 0,
+      maxAliveNeighborSpeed: 0,
+      maxStructuralBlockSpeed: 0,
+      maxDebrisSpeed: 0,
+    },
+    1.2,
+    0.3,
+    1 / 120
+  );
+  assert.equal(lateFuse.action, 'reenter_flying');
+
+  const rollingPebbleTimeout = evaluateSettleStep(
+    {
+      activeProjectiles: 0,
+      activeShockwaves: 0,
+      activeFuses: 0,
+      maxRollingBoulderSpeed: 4.0,
+      maxAliveNeighborSpeed: 3.0,
+      maxStructuralBlockSpeed: 5.0,
+      maxDebrisSpeed: 8.0,
+    },
+    DEFAULT_SETTLE_HARD_TIMEOUT,
+    0.45,
+    1 / 120
+  );
+  assert.equal(rollingPebbleTimeout.action, 'resolve', 'Hard safety timeout prevents settle softlock');
+});
+
+test('Phase 1: bouncy couch rebound & interactive room hazards (gas_grill, tv short-circuit)', () => {
+  const rebound = computeCouchBounceVelocity(12, 8, { x: 1000, y: 1200 }, { x: 1012, y: 1185 });
+  assert.ok(rebound.y <= -8.5, 'Couch must bounce projectiles strongly upward');
+  assert.equal(isElectricProp('tv'), true);
+  assert.equal(isElectricProp('arcade'), true);
+  assert.equal(isElectricProp('couch'), false);
+  assert.ok(COUCH_BOUNCE.neighborFallReduction <= 0.3);
+
+  // Trigger gas_grill and tv directly on mansion_courtyard (which includes BBQ gas_grill, couch, tv & arcade!)
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['mansion_courtyard'],
+  });
+  for (let i = 0; i < 70; i++) sim.stepFixed();
+  sim.drainEvents();
+
+  const simAny = sim as unknown as {
+    blocks: Map<string, { id: string; team: string; propKind?: string; hp: number }>;
+    damageBlock: (blk: unknown, dmg: number) => void;
+  };
+  const grill = Array.from(simAny.blocks.values()).find(
+    (b) => b.team === 'right' && b.propKind === 'gas_grill'
+  );
+  assert.ok(grill, 'mansion_courtyard must include an interactive gas_grill prop');
+  simAny.damageBlock(grill, 60);
+
+  let sawGrillIgnite = false;
+  let sawPropaneBoom = false;
+  for (let i = 0; i < 60; i++) {
+    sim.stepFixed();
+    for (const evt of sim.drainEvents()) {
+      if (evt.type === 'grill_ignite') sawGrillIgnite = true;
+      if (evt.type === 'explosion' && evt.text === GAS_GRILL_BLAST.label) sawPropaneBoom = true;
+    }
+  }
+  assert.equal(sawGrillIgnite, true, 'gas_grill should hiss with grill_ignite event');
+  assert.equal(sawPropaneBoom, true, 'gas_grill should detonate with PROPANE BOOM!');
+
+  const tv = Array.from(simAny.blocks.values()).find(
+    (b) => b.team === 'left' && b.propKind === 'tv'
+  );
+  assert.ok(tv, 'mansion must include an interactive tv prop');
+  simAny.damageBlock(tv, 25);
+  const tvEvents = sim.drainEvents();
+  assert.ok(
+    tvEvents.some((e) => e.type === 'tv_zap'),
+    'Damaged TV should trigger tv_zap short circuit!'
+  );
+  sim.destroy();
+});
+
+test('Phase 1: KO neighbor corpses are removed from collision world and strictWeaponLock blocks weapon bypass', () => {
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['treehouse'],
+    strictWeaponLock: true,
+  });
+
+  // Strict weapon lock ignores unauthorized weapon override ('donkey' when Granny Hazel holds 'cow')
+  const fired = sim.fireShot('left', { x: -135, y: 100 }, 'donkey');
+  assert.equal(fired, true);
+  const proj = sim.getSnapshot().projectiles[0];
+  assert.equal(proj.weapon, 'cow', 'strictWeaponLock must enforce active neighbor weapon');
+
+  // KO a neighbor and verify body is stripped of projectile mask immediately and removed after koTimer
+  const simAny = sim as unknown as {
+    neighbors: Map<string, { id: string; alive: boolean; corpseRemoved: boolean; body: { collisionFilter: { mask: number } } }>;
+    damageNeighbor: (id: string, dmg: number) => void;
+  };
+  const victim = Array.from(simAny.neighbors.values()).find((n) => n.id === 'nbr_right_0')!;
+  simAny.damageNeighbor(victim.id, 999);
+  assert.equal(victim.alive, false);
+  assert.equal(victim.body.collisionFilter.mask, 0x0001, 'KO corpse must only collide with ground');
+  for (let i = 0; i < 180; i++) sim.stepFixed();
+  assert.equal(victim.corpseRemoved, true, 'KO corpse must be removed from Matter world once faded');
+  sim.destroy();
+});
+
+test('Phase 1: seeded matches stay 100% deterministic through destruction and turn transitions', () => {
+  const runSeeded = () => {
+    const sim = new NeighborhoodSimulation({
+      aiTeams: { left: false, right: false },
+      worldMode: 'procedural',
+      worldSeed: 'DET-4242',
+      mirrorMode: true,
+    });
+    for (let i = 0; i < 40; i++) sim.stepFixed();
+    sim.fireShot('left', { x: -155, y: 105 });
+    for (let i = 0; i < 420; i++) sim.stepFixed();
+    const snap = sim.getSnapshot();
+    sim.destroy();
+    return {
+      turn: snap.hud.turnNumber,
+      wind: snap.hud.wind,
+      leftPct: snap.hud.leftIntegrityPct,
+      rightPct: snap.hud.rightIntegrityPct,
+      blockCount: snap.blocks.length,
+    };
+  };
+
+  const runA = runSeeded();
+  const runB = runSeeded();
+  assert.deepEqual(runA, runB, 'Identical seed + inputs must produce bit-identical outcomes');
+});
