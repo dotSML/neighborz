@@ -9,6 +9,7 @@ import {
   WORLD_WIDTH,
 } from './constants.ts';
 import { HOUSE_MAP_ORDER } from './houseBlueprints.ts';
+import { getMaterialBlastOcclusion } from './physics/materials.ts';
 import {
   createSeededRng,
   generateRandomSeed,
@@ -143,11 +144,20 @@ export function resolveMatchWorldConfig(opts: {
 
   // Explicit template override (e.g., previewing a specific template or unit test)
   if (opts.leftMapOverride && opts.leftMapOverride !== 'procedural') {
-    const fallbackRight =
-      opts.rightMapOverride ??
-      (opts.mirrorMode
-        ? opts.leftMapOverride
-        : selectMatchMaps(pool, false, rand).rightMapId);
+    let fallbackRight: HouseMapId;
+    if (opts.rightMapOverride) {
+      fallbackRight = opts.rightMapOverride;
+    } else if (opts.mirrorMode) {
+      fallbackRight = opts.leftMapOverride;
+    } else {
+      const candidates = pool.filter((id) => id !== opts.leftMapOverride);
+      if (candidates.length > 0) {
+        const idx = Math.min(candidates.length - 1, Math.max(0, Math.floor(rand() * candidates.length)));
+        fallbackRight = candidates[idx];
+      } else {
+        fallbackRight = opts.leftMapOverride;
+      }
+    }
     const useRightProc = fallbackRight === 'procedural';
     const rightSeed = useRightProc ? `${customSeed || generateRandomSeed(rand)}-B` : null;
     const isCliffShowcase = opts.leftMapOverride === 'cliffside_village' || fallbackRight === 'cliffside_village';
@@ -395,25 +405,71 @@ export function getCatacowBounceBlast(bounceNumber: number): {
 }
 
 /**
+ * Maps a screen-space slingshot drag (in CSS pixels) proportionally to a clamped world pull vector
+ * (in `[-MAX_PULL_DISTANCE, +MAX_PULL_DISTANCE]`), completely immune to camera zoom/pan motion.
+ */
+export function computeScreenSpaceSlingshotPull(
+  startScreen: Vec2,
+  currentScreen: Vec2,
+  screenPullRadius: number
+): Vec2 {
+  if (
+    !startScreen ||
+    !currentScreen ||
+    !Number.isFinite(startScreen.x) ||
+    !Number.isFinite(startScreen.y) ||
+    !Number.isFinite(currentScreen.x) ||
+    !Number.isFinite(currentScreen.y) ||
+    !Number.isFinite(screenPullRadius) ||
+    screenPullRadius <= 0
+  ) {
+    return { x: 0, y: 0 };
+  }
+  const dx = currentScreen.x - startScreen.x;
+  const dy = currentScreen.y - startScreen.y;
+  const scale = MAX_PULL_DISTANCE / Math.max(1, screenPullRadius);
+  let pullX = dx * scale;
+  let pullY = dy * scale;
+  const mag = Math.hypot(pullX, pullY);
+  if (!Number.isFinite(mag) || mag === 0) {
+    return { x: 0, y: 0 };
+  }
+  if (mag > MAX_PULL_DISTANCE) {
+    const clamp = MAX_PULL_DISTANCE / mag;
+    pullX *= clamp;
+    pullY *= clamp;
+  }
+  return { x: pullX, y: pullY };
+}
+
+/**
  * Computes launch velocity from a slingshot pull vector (origin -> dragPoint).
  * Pulling backward launches forward; vector length is clamped to MAX_PULL_DISTANCE.
+ * Rejects missing, NaN, or infinite pull vectors cleanly (`valid: false`).
  */
 export function computeSlingshotVelocity(
-  pull: Vec2,
+  pull: Vec2 | null | undefined,
   weapon: WeaponId
 ): { velocity: Vec2; powerRatio: number; valid: boolean } {
+  if (!pull || !Number.isFinite(pull.x) || !Number.isFinite(pull.y)) {
+    return { velocity: { x: 0, y: 0 }, powerRatio: 0, valid: false };
+  }
   const dx = -pull.x;
   const dy = -pull.y;
   const dist = Math.hypot(dx, dy);
 
-  if (dist < MIN_PULL_DISTANCE) {
+  if (!Number.isFinite(dist) || dist < MIN_PULL_DISTANCE) {
+    return { velocity: { x: 0, y: 0 }, powerRatio: 0, valid: false };
+  }
+
+  const spec = WEAPONS[weapon];
+  if (!spec) {
     return { velocity: { x: 0, y: 0 }, powerRatio: 0, valid: false };
   }
 
   const clampedDist = Math.min(dist, MAX_PULL_DISTANCE);
   const nx = dx / dist;
   const ny = dy / dist;
-  const spec = WEAPONS[weapon];
 
   // Matter.js uses velocity per 16.667ms reference tick when we scale with FIXED_DT.
   // Keep speed directly tuned to Matter.Body.setVelocity units (px per 1/60s step).
@@ -1164,14 +1220,7 @@ export function computeBlastOcclusionFactor(
     if (Math.hypot(odx, ody) > rayDist + maxHalf) continue;
 
     if (segmentIntersectsOBB(origin, target, occ, occ.w, occ.h, occ.angle)) {
-      const trans =
-        occ.material === 'brick'
-          ? 0.66
-          : occ.material === 'roof'
-            ? 0.74
-            : occ.material === 'wood'
-              ? 0.83
-              : 0.95;
+      const trans = getMaterialBlastOcclusion(occ.material);
       factor *= trans;
       if (factor <= 0.36) {
         return 0.36;
@@ -1295,6 +1344,17 @@ export function computeMagnusForce(
 }
 
 /**
+ * Wraps any finite angle in radians into (-PI, PI] in O(1) time (returning 0 for NaN/Infinity).
+ */
+export function wrapAngleRad(angle: number): number {
+  if (!Number.isFinite(angle)) return 0;
+  const twoPi = Math.PI * 2;
+  let wrapped = (((angle + Math.PI) % twoPi) + twoPi) % twoPi - Math.PI;
+  if (wrapped <= -Math.PI) wrapped += twoPi;
+  return wrapped;
+}
+
+/**
  * Computes aerodynamic weathercocking angular velocity adjustment so finned/winged projectiles
  * smoothly align their nose toward their flight vector.
  */
@@ -1305,13 +1365,20 @@ export function computeAerodynamicAngularVelocity(
   currentAngularVel: number,
   noseOffsetRad = 0
 ): number {
+  if (
+    !Number.isFinite(vx) ||
+    !Number.isFinite(vy) ||
+    !Number.isFinite(currentAngle) ||
+    !Number.isFinite(currentAngularVel) ||
+    !Number.isFinite(noseOffsetRad)
+  ) {
+    return 0;
+  }
   const speed = Math.hypot(vx, vy);
   if (speed < 2.2) return currentAngularVel * 0.96;
 
   const targetAngle = Math.atan2(vy, vx) + noseOffsetRad;
-  let diff = targetAngle - currentAngle;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
+  const diff = wrapAngleRad(targetAngle - currentAngle);
 
   const dynamicPressure = Math.min(1.4, speed / 14);
   const spring = diff * 0.085 * dynamicPressure;
@@ -1319,16 +1386,41 @@ export function computeAerodynamicAngularVelocity(
   return Math.max(-0.35, Math.min(0.35, damped));
 }
 
+export interface VictoryTiebreaker {
+  leftIntegrityPct?: number;
+  rightIntegrityPct?: number;
+  activeTeam?: TeamId;
+}
+
 /**
  * Evaluates whether a team has won (all opposing neighbors eliminated).
+ * On a simultaneous double-KO, breaks the tie using remaining house integrity %
+ * (falling back to the non-active defender or `'left'` when tied/omitted).
  */
 export function evaluateVictory(
-  neighbors: ReadonlyArray<Pick<NeighborState, 'team' | 'alive'>>
+  neighbors: ReadonlyArray<Pick<NeighborState, 'team' | 'alive'>>,
+  tiebreaker?: VictoryTiebreaker
 ): TeamId | null {
   const leftAlive = neighbors.some((n) => n.team === 'left' && n.alive);
   const rightAlive = neighbors.some((n) => n.team === 'right' && n.alive);
 
-  if (!leftAlive && !rightAlive) return 'left'; // tiebreaker
+  if (!leftAlive && !rightAlive) {
+    const leftPct = tiebreaker?.leftIntegrityPct;
+    const rightPct = tiebreaker?.rightIntegrityPct;
+    if (
+      typeof leftPct === 'number' &&
+      typeof rightPct === 'number' &&
+      Number.isFinite(leftPct) &&
+      Number.isFinite(rightPct) &&
+      leftPct !== rightPct
+    ) {
+      return leftPct > rightPct ? 'left' : 'right';
+    }
+    if (tiebreaker?.activeTeam) {
+      return tiebreaker.activeTeam === 'left' ? 'right' : 'left';
+    }
+    return 'left';
+  }
   if (!rightAlive) return 'left';
   if (!leftAlive) return 'right';
   return null;
@@ -1744,7 +1836,7 @@ export function clampCameraPanTarget(
   viewportH: number,
   maxHouseH = 980
 ): Vec2 {
-  const safeZoom = Math.max(0.1, zoom);
+  const safeZoom = Math.max(0.05, zoom);
   const halfVisW = viewportW / (2 * safeZoom);
   const halfVisH = viewportH / (2 * safeZoom);
 

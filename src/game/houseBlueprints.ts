@@ -1,3 +1,5 @@
+import { CLASSIC_PARTY_MAPS, CLASSIC_PARTY_MAP_IDS } from './maps/classicBlueprints.ts';
+import { buildTeamRosterBlueprints, type RosterBuildOptions } from './maps/roster.ts';
 import { generateProceduralHouseSpec } from './proceduralWorld.ts';
 import type {
   BlockBlueprint,
@@ -10,14 +12,17 @@ import type {
   WallpaperRect,
 } from './types.ts';
 
+export { CLASSIC_PARTY_MAP_IDS, type RosterBuildOptions };
+
 /**
- * Sixteen colossal, architecturally intricate handcrafted template fortresses
+ * Twenty handcrafted template fortresses (4 Classic Party homes + 16 colossal epic landmarks)
  * plus deterministic seeded procedural houses via `generateProceduralHouseSpec`.
  * Coordinates are relative to house anchor X and GROUND_Y (negative Y is up).
  * Street-facing side is +X for left house (Maple), automatically mirrored (-X) for right house (Oak).
  * Every wall, floor slab, prop, turret, and 6-member family spot is mathematically flush for 100% rest stability.
  */
 export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
+  ...CLASSIC_PARTY_MAPS,
   /**
    * 1. NOTRE-SKY CATHEDRAL — Soaring 8-tier Gothic cathedral with twin bell-towers,
    * giant luminous stained-glass rose window, external flying buttresses, chandeliers & fireworks vault!
@@ -2393,7 +2398,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
   })(),
 };
 
-export const HOUSE_MAP_ORDER: TemplateMapId[] = [
+export const EPIC_TEMPLATE_MAP_IDS: ReadonlyArray<TemplateMapId> = [
   'grand_cathedral',
   'hanging_gardens',
   'clockwork_opera',
@@ -2410,6 +2415,11 @@ export const HOUSE_MAP_ORDER: TemplateMapId[] = [
   'observatory',
   'citadel',
   'mansion',
+];
+
+export const HOUSE_MAP_ORDER: TemplateMapId[] = [
+  ...CLASSIC_PARTY_MAP_IDS,
+  ...EPIC_TEMPLATE_MAP_IDS,
 ];
 
 export function getHouseMapSpec(
@@ -2429,6 +2439,10 @@ export function getHouseMapSpec(
  * so it stays 100% motionless at rest and rolls/crushes through floors when support is destroyed!
  */
 export const TEMPLATE_BOULDER_PERCHES: Record<TemplateMapId, BlockBlueprint[]> = {
+  suburban_classic: [{ x: 0, y: -446, w: 56, h: 56, material: 'prop', propKind: 'rolling_boulder' }],
+  brownstone_towers: [{ x: 0, y: -712, w: 56, h: 56, material: 'prop', propKind: 'rolling_boulder' }],
+  bunker_attic: [{ x: 0, y: -568, w: 56, h: 56, material: 'prop', propKind: 'rolling_boulder' }],
+  mansion_courtyard: [{ x: 0, y: -572, w: 56, h: 56, material: 'prop', propKind: 'rolling_boulder' }],
   grand_cathedral: [{ x: -298, y: -826, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],
   hanging_gardens: [{ x: -326, y: -308, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],
   clockwork_opera: [{ x: -296, y: -684, w: 60, h: 60, material: 'prop', propKind: 'rolling_boulder' }],
@@ -2481,160 +2495,9 @@ export function getHouseWallpaperRects(
 export function getNeighborBlueprints(
   team: TeamId,
   mapId: HouseMapId = 'treehouse',
-  proceduralSeed?: string | null
+  proceduralSeed?: string | null,
+  rosterOpts?: RosterBuildOptions
 ): NeighborBlueprint[] {
-  const dir = team === 'left' ? 1 : -1;
-  const [s0, s1, s2, s3, s4, s5] = getHouseMapSpec(mapId, proceduralSeed, 'left').neighborSpots;
-
-  if (team === 'left') {
-    return [
-      {
-        name: 'Granny Hazel',
-        role: 'Catacow',
-        signatureWeapon: 'cow',
-        x: s0.x * dir,
-        y: s0.y,
-        shirtColor: '#dc493a',
-        hairColor: '#e2e8f0',
-        skinColor: '#f6cfa6',
-        hatStyle: 'bun',
-        bodyScale: 1.0,
-      },
-      {
-        name: 'Baby Pip',
-        role: 'Toddler Sniper',
-        signatureWeapon: 'sniper',
-        x: s1.x * dir,
-        y: s1.y,
-        shirtColor: '#ef4444',
-        hairColor: '#fbbf24',
-        skinColor: '#fde0c4',
-        hatStyle: 'pacifier',
-        bodyScale: 0.78,
-      },
-      {
-        name: 'Uncle Gus',
-        role: 'Triple Cannon',
-        signatureWeapon: 'cannon',
-        x: s2.x * dir,
-        y: s2.y,
-        shirtColor: '#e67e22',
-        hairColor: '#5c4033',
-        skinColor: '#eab68a',
-        hatStyle: 'cap',
-        bodyScale: 1.04,
-      },
-      {
-        name: 'Big Hank',
-        role: 'Stone Thrower',
-        signatureWeapon: 'boulder',
-        x: s3.x * dir,
-        y: s3.y,
-        shirtColor: '#b45309',
-        hairColor: '#3f2718',
-        skinColor: '#e5ad81',
-        hatStyle: 'hard_hat',
-        bodyScale: 1.15,
-      },
-      {
-        name: 'Sgt. Roxie',
-        role: 'Babzooka',
-        signatureWeapon: 'babzooka',
-        x: s4.x * dir,
-        y: s4.y,
-        shirtColor: '#be123c',
-        hairColor: '#1e1b4b',
-        skinColor: '#d99b72',
-        hatStyle: 'beret',
-        bodyScale: 1.0,
-      },
-      {
-        name: 'Kid Leo',
-        role: 'Death Bird',
-        signatureWeapon: 'bird',
-        x: s5.x * dir,
-        y: s5.y,
-        shirtColor: '#f59e0b',
-        hairColor: '#3b2417',
-        skinColor: '#f5c79e',
-        hatStyle: 'beanie',
-        bodyScale: 0.92,
-      },
-    ];
-  }
-
-  return [
-    {
-      name: 'Chef Bruno',
-      role: 'Catacow',
-      signatureWeapon: 'cow',
-      x: s0.x * dir,
-      y: s0.y,
-      shirtColor: '#2563eb',
-      hairColor: '#2c1e16',
-      skinColor: '#e0a97e',
-      hatStyle: 'chef',
-      bodyScale: 1.02,
-    },
-    {
-      name: 'Toddler Mimi',
-      role: 'Toddler Sniper',
-      signatureWeapon: 'sniper',
-      x: s1.x * dir,
-      y: s1.y,
-      shirtColor: '#3b82f6',
-      hairColor: '#f472b6',
-      skinColor: '#f8d2b0',
-      hatStyle: 'pacifier',
-      bodyScale: 0.78,
-    },
-    {
-      name: 'Aunt Marge',
-      role: 'Triple Cannon',
-      signatureWeapon: 'cannon',
-      x: s2.x * dir,
-      y: s2.y,
-      shirtColor: '#0284c7',
-      hairColor: '#b45309',
-      skinColor: '#f4c7a1',
-      hatStyle: 'visor',
-      bodyScale: 1.0,
-    },
-    {
-      name: 'Crusher Tiny',
-      role: 'Stone Thrower',
-      signatureWeapon: 'boulder',
-      x: s3.x * dir,
-      y: s3.y,
-      shirtColor: '#1d4ed8',
-      hairColor: '#0f172a',
-      skinColor: '#c6865c',
-      hatStyle: 'hard_hat',
-      bodyScale: 1.15,
-    },
-    {
-      name: 'Major Vance',
-      role: 'Babzooka',
-      signatureWeapon: 'babzooka',
-      x: s4.x * dir,
-      y: s4.y,
-      shirtColor: '#4338ca',
-      hairColor: '#475569',
-      skinColor: '#eab68a',
-      hatStyle: 'beret',
-      bodyScale: 1.02,
-    },
-    {
-      name: 'Skater Zoe',
-      role: 'Death Bird',
-      signatureWeapon: 'bird',
-      x: s5.x * dir,
-      y: s5.y,
-      shirtColor: '#0d9488',
-      hairColor: '#1e1b4b',
-      skinColor: '#c6865c',
-      hatStyle: 'headband',
-      bodyScale: 0.94,
-    },
-  ];
+  const spots = getHouseMapSpec(mapId, proceduralSeed, 'left').neighborSpots;
+  return buildTeamRosterBlueprints(team, spots, rosterOpts);
 }

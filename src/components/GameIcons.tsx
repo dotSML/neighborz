@@ -1,13 +1,13 @@
+import { useEffect, useRef, useState } from 'react';
 import type { WeaponId } from '../game/types';
 
-export function TitleCrestSvg() {
+export function TitleCrestSvg({
+  className = 'w-full max-w-[540px] h-auto drop-shadow-[0_6px_0_rgba(24,32,42,0.42)]',
+}: {
+  className?: string;
+}) {
   return (
-    <svg
-      viewBox="0 0 600 132"
-      className="w-full max-w-[540px] h-auto drop-shadow-[0_6px_0_rgba(24,32,42,0.42)]"
-      role="img"
-      aria-label="The Neighbourhood"
-    >
+    <svg viewBox="0 0 600 132" className={className} role="img" aria-label="The Neighbourhood">
       {/* Wooden neighborhood street-sign plaque with roof overhang */}
       <path
         d="M36 44 L300 10 L564 44 L552 52 L300 21 L48 52 Z"
@@ -43,11 +43,23 @@ export function TitleCrestSvg() {
       <circle cx="554" cy="97" r="3.5" fill="#94a3b8" stroke="#1e293b" strokeWidth="1.5" />
 
       {/* Left mini Maple house silhouette */}
-      <path d="M68 96 V76 L82 66 L96 76 V96 Z" fill="#d9483b" stroke="#1e293b" strokeWidth="2.5" strokeLinejoin="round" />
+      <path
+        d="M68 96 V76 L82 66 L96 76 V96 Z"
+        fill="#d9483b"
+        stroke="#1e293b"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
       <rect x="78" y="83" width="8" height="13" fill="#fef08a" stroke="#1e293b" strokeWidth="1.8" />
 
       {/* Right mini Oak house silhouette */}
-      <path d="M504 96 V76 L518 66 L532 76 V96 Z" fill="#2563eb" stroke="#1e293b" strokeWidth="2.5" strokeLinejoin="round" />
+      <path
+        d="M504 96 V76 L518 66 L532 76 V96 Z"
+        fill="#2563eb"
+        stroke="#1e293b"
+        strokeWidth="2.5"
+        strokeLinejoin="round"
+      />
       <rect x="514" y="83" width="8" height="13" fill="#bae6fd" stroke="#1e293b" strokeWidth="1.8" />
 
       {/* Title lettering with generous breathing room */}
@@ -170,6 +182,59 @@ export function WeaponIcon({ weapon, className = 'w-6 h-6' }: { weapon: WeaponId
           <path d="M7 9.5 L12 2.2 L17 9.5 Z" fill="#ec4899" stroke="#0f172a" strokeWidth="1.6" strokeLinejoin="round" />
         </svg>
       );
+    case 'mole':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          {/* Burrowing Mole with yellow miner helmet & steel drill snout */}
+          <ellipse cx="9.5" cy="14" rx="6.8" ry="5.6" fill="#78350f" stroke="#0f172a" strokeWidth="1.7" />
+          <path d="M4.2 10.5 A5.5 5 0 0 1 14.5 10.5 Z" fill="#facc15" stroke="#0f172a" strokeWidth="1.5" strokeLinejoin="round" />
+          <circle cx="9.5" cy="8.2" r="1.4" fill="#fef08a" stroke="#0f172a" strokeWidth="1" />
+          <path d="M15 10.4 L22.2 13.8 L15 17.2 Z" fill="#cbd5e1" stroke="#0f172a" strokeWidth="1.6" strokeLinejoin="round" />
+          <line x1="17" y1="11.4" x2="17" y2="16.2" stroke="#475569" strokeWidth="1.3" />
+          <line x1="19.3" y1="12.5" x2="19.3" y2="15.1" stroke="#475569" strokeWidth="1.3" />
+          <circle cx="11.8" cy="13" r="1.3" fill="#ffffff" />
+          <circle cx="12.2" cy="13" r="0.7" fill="#0f172a" />
+        </svg>
+      );
+    case 'boomerang':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          {/* Curved aerodynamic emerald & gold wrecking boomerang */}
+          <path
+            d="M4.2 8.2 C7.8 3.6 15.8 4.2 19.6 8.2 C21.2 9.9 20.8 17.2 17.4 19.8 C15.8 20.9 13.8 19.8 14.2 17.8 C15.2 14.2 14.8 11.4 12.6 10.2 C10.4 9.0 7.8 10.2 5.8 11.2 C4.1 11.9 3.0 9.7 4.2 8.2 Z"
+            fill="#10b981"
+            stroke="#0f172a"
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <path d="M6.8 8.3 L9.4 6.6" stroke="#fde047" strokeWidth="2.1" strokeLinecap="round" />
+          <path d="M15.8 15.8 L18.2 14.2" stroke="#fde047" strokeWidth="2.1" strokeLinecap="round" />
+        </svg>
+      );
+    case 'magnet':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          {/* U-shaped Magnet Vortex bomb with glowing poles & energy arcs */}
+          <path
+            d="M6.5 6.5 V13.2 A5.5 5.5 0 0 0 17.5 13.2 V6.5"
+            fill="none"
+            stroke="#0f172a"
+            strokeWidth="6.4"
+            strokeLinecap="butt"
+          />
+          <path
+            d="M6.5 6.5 V13.2 A5.5 5.5 0 0 0 17.5 13.2 V6.5"
+            fill="none"
+            stroke="#a855f7"
+            strokeWidth="3.6"
+            strokeLinecap="butt"
+          />
+          <rect x="4.2" y="4.2" width="4.6" height="3.6" rx="0.8" fill="#e2e8f0" stroke="#0f172a" strokeWidth="1.4" />
+          <rect x="15.2" y="4.2" width="4.6" height="3.6" rx="0.8" fill="#e2e8f0" stroke="#0f172a" strokeWidth="1.4" />
+          <path d="M10.2 3.2 L12 5.4 L13.8 3.2" fill="none" stroke="#38bdf8" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="12" cy="9.2" r="1.4" fill="#fde047" />
+        </svg>
+      );
     case 'banana':
       return (
         <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -208,6 +273,19 @@ export function WeaponIcon({ weapon, className = 'w-6 h-6' }: { weapon: WeaponId
   }
 }
 
+export interface VitalityPipProps {
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  teamColor: string;
+  name: string;
+  weaponLabel?: string;
+  isActive?: boolean;
+  shieldHp?: number;
+  onClick?: () => void;
+  selectable?: boolean;
+}
+
 export function VitalityPip({
   hp,
   maxHp,
@@ -216,51 +294,155 @@ export function VitalityPip({
   name,
   weaponLabel,
   isActive = false,
-}: {
-  hp: number;
-  maxHp: number;
-  alive: boolean;
-  teamColor: string;
-  name: string;
-  weaponLabel?: string;
-  isActive?: boolean;
-}) {
-  const ratio = alive ? hp / Math.max(1, maxHp) : 0;
-  const state = !alive ? 'empty' : ratio > 0.6 ? 'full' : 'cracked';
-  const titleText = weaponLabel ? `${name} (${weaponLabel}): ${hp}/${maxHp} HP` : `${name}: ${hp}/${maxHp} HP`;
+  shieldHp = 0,
+  onClick,
+  selectable = false,
+}: VitalityPipProps) {
+  const prevHpRef = useRef(hp);
+  const [damageDelta, setDamageDelta] = useState<number | null>(null);
 
-  return (
-    <div
-      className={`flex flex-col items-center gap-0.5 rounded-md xl:rounded-lg px-0.5 py-0.5 transition-transform ${
-        isActive && alive ? 'ring-2 ring-amber-400 bg-amber-100/80 scale-105' : ''
-      }`}
-      title={titleText}
-    >
-      <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 xl:w-5 xl:h-5" aria-label={`${name} ${alive ? `${hp} HP` : 'KO'}`}>
-        {state === 'empty' ? (
-          <>
-            <circle cx="12" cy="12" r="9" fill="rgba(15, 23, 42, 0.35)" stroke="#334155" strokeWidth="2" />
-            <path d="M8.5 8.5 L15.5 15.5 M15.5 8.5 L8.5 15.5" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" />
-          </>
-        ) : (
-          <>
-            <circle cx="12" cy="12" r="9" fill={teamColor} stroke="#0f172a" strokeWidth="2.2" />
-            <path d="M7.5 9.2 A5.5 5.5 0 0 1 14 6.5" fill="none" stroke="rgba(255,255,255,0.55)" strokeWidth="1.8" strokeLinecap="round" />
-            {state === 'cracked' && (
+  useEffect(() => {
+    const prev = prevHpRef.current;
+    prevHpRef.current = hp;
+    if (hp < prev) {
+      setDamageDelta(Math.round(prev - hp));
+      const timer = window.setTimeout(() => setDamageDelta(null), 650);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [hp]);
+
+  const ratio = alive ? Math.max(0, Math.min(1, hp / Math.max(1, maxHp))) : 0;
+  const state = !alive ? 'empty' : ratio > 0.6 ? 'full' : 'cracked';
+  const hasShield = alive && shieldHp > 0;
+  const isFlashing = damageDelta !== null;
+  const hpBarColor = ratio > 0.55 ? '#16a34a' : ratio > 0.28 ? '#f59e0b' : '#dc2626';
+
+  const titleParts = [
+    weaponLabel ? `${name} (${weaponLabel})` : name,
+    alive ? `${Math.round(hp)}/${maxHp} HP` : 'KO',
+  ];
+  if (hasShield) titleParts.push(`Shield +${Math.round(shieldHp)}`);
+  if (selectable && alive) titleParts.push('Click to select shooter');
+  const titleText = titleParts.join(' · ');
+
+  const pipBody = (
+    <>
+      <div className="relative flex items-center justify-center">
+        <svg
+          viewBox="0 0 24 24"
+          className={`w-3.5 h-3.5 sm:w-4 sm:h-4 xl:w-5 xl:h-5 transition-transform ${
+            isFlashing ? 'scale-125' : ''
+          }`}
+          aria-hidden="true"
+        >
+          {hasShield && (
+            <circle
+              cx="12"
+              cy="12"
+              r="10.8"
+              fill="rgba(56, 189, 248, 0.22)"
+              stroke="#0ea5e9"
+              strokeWidth="2.1"
+            />
+          )}
+          {state === 'empty' ? (
+            <>
+              <circle cx="12" cy="12" r="8.8" fill="rgba(15, 23, 42, 0.35)" stroke="#334155" strokeWidth="2" />
               <path
-                d="M11 4 L13 10 L9.5 13.5 L13.5 19.5"
-                fill="none"
-                stroke="#0f172a"
-                strokeWidth="2"
-                strokeLinejoin="round"
+                d="M8.5 8.5 L15.5 15.5 M15.5 8.5 L8.5 15.5"
+                stroke="#94a3b8"
+                strokeWidth="2.1"
+                strokeLinecap="round"
               />
-            )}
-          </>
+            </>
+          ) : (
+            <>
+              <circle
+                cx="12"
+                cy="12"
+                r="8.8"
+                fill={isFlashing ? '#ef4444' : teamColor}
+                stroke={hasShield ? '#bae6fd' : '#0f172a'}
+                strokeWidth="2.2"
+              />
+              <path
+                d="M7.5 9.2 A5.5 5.5 0 0 1 14 6.5"
+                fill="none"
+                stroke="rgba(255,255,255,0.62)"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              />
+              {state === 'cracked' && (
+                <path
+                  d="M11 4.5 L13 10 L9.5 13.5 L13.5 19"
+                  fill="none"
+                  stroke="#0f172a"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                />
+              )}
+            </>
+          )}
+        </svg>
+
+        {damageDelta !== null && (
+          <span className="pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 px-1 rounded bg-red-600 text-white font-mono-num text-[8px] font-black leading-tight shadow-sm whitespace-nowrap">
+            -{damageDelta}
+          </span>
         )}
-      </svg>
+      </div>
+
+      {/* Always-visible compact HP bar at all viewport widths */}
+      <div className="w-4 sm:w-5 xl:w-6 h-1 rounded-full bg-slate-900/25 overflow-hidden">
+        {alive && (
+          <div
+            className="h-full rounded-full transition-all duration-200"
+            style={{
+              width: `${Math.max(8, Math.round(ratio * 100))}%`,
+              backgroundColor: hasShield ? '#0ea5e9' : hpBarColor,
+            }}
+          />
+        )}
+      </div>
+
       <span className="hidden xl:inline font-mono-num text-[9px] font-bold text-slate-900 leading-none">
         {alive ? `${Math.round(hp)}` : 'KO'}
       </span>
+    </>
+  );
+
+  const baseClass = `relative flex flex-col items-center gap-0.5 rounded-md xl:rounded-lg px-0.5 py-0.5 transition-all ${
+    isFlashing
+      ? 'ring-2 ring-red-500 bg-red-100/90'
+      : isActive && alive
+        ? 'ring-2 ring-amber-400 bg-amber-100/90 scale-105 shadow-xs'
+        : hasShield
+          ? 'ring-1 ring-sky-400/80 bg-sky-50/70'
+          : ''
+  }`;
+
+  if (selectable && alive && onClick) {
+    return (
+      <button
+        type="button"
+        aria-label={`Select ${name} (${weaponLabel ?? 'neighbor'}, ${Math.round(hp)} HP)`}
+        aria-pressed={isActive}
+        title={titleText}
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onClick();
+        }}
+        className={`${baseClass} cursor-pointer hover:bg-amber-100/80 hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb]`}
+      >
+        {pipBody}
+      </button>
+    );
+  }
+
+  return (
+    <div className={baseClass} title={titleText} aria-label={`${name} ${alive ? `${Math.round(hp)} HP` : 'KO'}`}>
+      {pipBody}
     </div>
   );
 }

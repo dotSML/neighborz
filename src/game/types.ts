@@ -12,11 +12,14 @@ export type WeaponId =
   | 'boulder'
   | 'babzooka'
   | 'firework'
+  | 'mole'
+  | 'boomerang'
+  | 'magnet'
   | 'banana'
   | 'holy'
   | 'donkey';
 
-export type BlockMaterial = 'wood' | 'brick' | 'glass' | 'roof' | 'prop';
+export type BlockMaterial = 'wood' | 'brick' | 'glass' | 'roof' | 'steel' | 'prop';
 
 export type BlockStyle =
   | 'standard'
@@ -81,7 +84,9 @@ export type PropKind =
   | 'rolling_boulder'
   | 'firework_stash'
   | 'steam_boiler'
-  | 'chandelier';
+  | 'chandelier'
+  | 'gas_grill'
+  | 'bonus_crate';
 
 export type HatStyle =
   | 'bun'
@@ -95,6 +100,10 @@ export type HatStyle =
   | 'beret';
 
 export type TemplateMapId =
+  | 'suburban_classic'
+  | 'brownstone_towers'
+  | 'bunker_attic'
+  | 'mansion_courtyard'
   | 'grand_cathedral'
   | 'hanging_gardens'
   | 'clockwork_opera'
@@ -153,6 +162,59 @@ export type WallpaperPattern =
 
 export type TurnPhase = 'aiming' | 'flying' | 'settling' | 'ai_thinking' | 'gameover';
 
+export type AiDifficulty = 'casual' | 'normal' | 'ruthless';
+
+export type WindMode = 'off' | 'gentle' | 'chaotic';
+
+export type TurnOrderMode = 'fixed' | 'pick';
+
+export type PowerUpsMode = 'standard' | 'chaotic' | 'off';
+
+export type NeutralStructureId = 'shed' | 'gazebo' | 'billboard' | 'treehouse_outpost';
+
+export type PowerUpKind =
+  | 'trampoline_shield'
+  | 'sky_bomb_rain'
+  | 'duct_tape_repair'
+  | 'double_overcharge'
+  | 'gust_shifter';
+
+export interface MatchRulesConfig {
+  teamSizeLeft: number; // 1..6
+  teamSizeRight: number; // 1..6
+  turnTimeLimit: number; // 0 = off, or seconds (e.g. 15, 26, 30)
+  windMode: WindMode;
+  turnOrder: TurnOrderMode;
+  powerUpsMode: PowerUpsMode;
+  suddenDeathTurn: number; // 0 = off, or turn threshold (e.g. 12, 16)
+  aiDifficulty: AiDifficulty;
+  bonusWeapons: boolean;
+  magnetBombEnabled: boolean;
+}
+
+export interface TrampolineShieldState {
+  id: string;
+  team: TeamId;
+  x: number;
+  y: number;
+  baseY: number;
+  amplitude: number;
+  width: number;
+  height: number;
+  turnsLeft: number;
+  phase: number;
+  flashTimer: number;
+}
+
+export interface PartyAward {
+  id: string;
+  title: string;
+  recipient: string;
+  team: TeamId;
+  detail: string;
+  accentColor: string;
+}
+
 export interface Vec2 {
   x: number;
   y: number;
@@ -162,7 +224,7 @@ export interface WeaponSpec {
   id: WeaponId;
   name: string;
   shortName: string;
-  originTag: 'neighborhood' | 'worms';
+  originTag: 'neighborhood' | 'worms' | 'bonus';
   keyBind: string;
   role: string;
   abilityHint: string;
@@ -310,9 +372,12 @@ export interface BlockState {
   fractureSide?: 'start' | 'end';
   stress?: number;
   tntFuse?: number;
+  grillFuse?: number;
   boilerFuse?: number;
   boilerLaunching?: boolean;
   boulderActive?: boolean;
+  isNeutral?: boolean;
+  hitFlash?: number;
 }
 
 export interface DebrisState {
@@ -367,7 +432,8 @@ export interface ProjectileState {
   abilityChargesLeft?: number;
   bounces: number;
   armedToExplode: boolean;
-  variant?: 'flare' | 'donkey' | 'singing' | 'mini';
+  variant?: 'flare' | 'donkey' | 'singing' | 'mini' | 'returning' | 'vortex';
+  steerAngle?: number;
   isMini?: boolean;
   boosted?: boolean;
   age: number;
@@ -472,6 +538,19 @@ export type SimEventType =
   | 'joint_snap'
   | 'structural_creak'
   | 'tnt_ignite'
+  | 'grill_ignite'
+  | 'tv_zap'
+  | 'couch_bounce'
+  | 'steel_ricochet'
+  | 'fuse_tick'
+  | 'mole_dig'
+  | 'boomerang_whip'
+  | 'magnet_pull'
+  | 'magnet_burst'
+  | 'crate_break'
+  | 'trampoline_deflect'
+  | 'duct_tape_repair'
+  | 'storm_strike'
   | 'impact_clack'
   | 'debris_dust'
   | 'wood_break'
@@ -533,6 +612,7 @@ export interface MatchStats {
   rightDestructionPct: number;
   leftSurvivors: number;
   rightSurvivors: number;
+  awards?: PartyAward[];
 }
 
 export interface HudSnapshot {
@@ -578,6 +658,11 @@ export interface HudSnapshot {
   mirrorMode: boolean;
   canTriggerAbility: boolean;
   activeProjectileWeapon: WeaponId | null;
+  turnOrder?: TurnOrderMode;
+  overchargeTeam?: Record<TeamId, boolean>;
+  suddenDeathActive?: boolean;
+  suddenDeathLevel?: number;
+  neutralStructureId?: NeutralStructureId | null;
   activeAnomaly?: ActiveAnomalyState | null;
   pendingSuperWeapon?: Record<TeamId, WeaponId | null>;
   bannerText: string | null;
@@ -595,6 +680,9 @@ export interface WorldSnapshot {
   mysteryBoxes: MysteryBoxState[];
   arenaGadgets?: ArenaGadgetState[];
   skySurprises?: SkySurpriseState[];
+  trampolineShields?: TrampolineShieldState[];
+  structureVersion?: number;
+  lastShotPull?: Partial<Record<TeamId, { origin: Vec2; pull: Vec2; weapon: WeaponId } | null>>;
   aim: AimPreview | null;
   hud: HudSnapshot;
 }
@@ -617,6 +705,7 @@ export interface RoomState {
   worldSeed: string;
   mirrorMode: boolean;
   enabledMaps: TemplateMapId[];
+  rules?: Partial<MatchRulesConfig>;
   hostId: string;
 }
 
@@ -628,6 +717,7 @@ export type ClientToServerMessage =
       worldSeed?: string;
       mirrorMode?: boolean;
       enabledMaps?: TemplateMapId[];
+      rules?: Partial<MatchRulesConfig>;
     }
   | { type: 'join_room'; code: string; name: string }
   | { type: 'switch_team'; team: TeamId }
@@ -638,14 +728,16 @@ export type ClientToServerMessage =
       worldSeed?: string;
       mirrorMode: boolean;
       enabledMaps: TemplateMapId[];
+      rules?: Partial<MatchRulesConfig>;
     }
   | { type: 'start_match' }
   | { type: 'rematch' }
   | { type: 'leave_room' }
   | { type: 'select_weapon'; weapon: WeaponId }
+  | { type: 'select_neighbor'; neighborId: string }
   | { type: 'aim_update'; aim: AimPreview | null }
   | { type: 'fire_shot'; pull: Vec2; weapon: WeaponId }
-  | { type: 'trigger_ability' };
+  | { type: 'trigger_ability'; targetWorld?: Vec2 };
 
 export type ServerToClientMessage =
   | { type: 'welcome'; playerId: string }

@@ -1532,6 +1532,8 @@ const PROP_DIMS: Record<PropKind, { w: number; h: number }> = {
   firework_stash: { w: 38, h: 50 },
   steam_boiler: { w: 36, h: 52 },
   chandelier: { w: 44, h: 54 },
+  gas_grill: { w: 34, h: 48 },
+  bonus_crate: { w: 34, h: 34 },
 };
 
 function buildColumnsForSpan(left: number, right: number, targetBays: number): number[] {

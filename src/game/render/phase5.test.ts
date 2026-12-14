@@ -2,9 +2,148 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computePartyAwards } from '../awards.ts';
 import { SoundEngine, computeSpatialPan } from '../audio.ts';
-import { LEFT_HOUSE_X, WORLD_WIDTH } from '../constants.ts';
+import { GROUND_Y, LEFT_HOUSE_X, RIGHT_HOUSE_X, WORLD_WIDTH } from '../constants.ts';
+import { ParticlePool } from '../particles.ts';
+import { GameRenderer } from '../renderer.ts';
 import { NeighborhoodSimulation } from '../simulation.ts';
-import { computeCinematicCameraTarget, computeResponsiveFitZoom } from './camera.ts';
+import type { WorldSnapshot } from '../types.ts';
+import {
+  computeCinematicCameraTarget,
+  computeResponsiveFitZoom,
+  createCameraDirectorState,
+  directorAddTrauma,
+  directorFocusPreset,
+  directorPanByScreenDelta,
+  directorSetAutoCam,
+  directorSetPeekMap,
+  directorSetReducedShake,
+  directorZoomAtPoint,
+  directorZoomByStep,
+  getDirectorStatus,
+  notifyCameraEvent,
+  resetCameraDirector,
+  stepCameraDirector,
+} from './camera.ts';
+
+function makeMockSnapshot(overrides?: Partial<WorldSnapshot>): WorldSnapshot {
+  const base: WorldSnapshot = {
+    tick: 1,
+    time: 1.0,
+    blocks: [],
+    debris: [],
+    neighbors: [
+      {
+        id: 'left_0',
+        team: 'left',
+        index: 0,
+        name: 'Granny',
+        signatureWeapon: 'cow',
+        shirtColor: '#d9483b',
+        hairColor: '#e2e8f0',
+        skinColor: '#fde68a',
+        hatStyle: 'bun',
+        x: LEFT_HOUSE_X + 120,
+        y: GROUND_Y - 120,
+        angle: 0,
+        hp: 60,
+        maxHp: 60,
+        alive: true,
+        koTimer: 0,
+        hitFlash: 0,
+      },
+      {
+        id: 'right_0',
+        team: 'right',
+        index: 0,
+        name: 'Uncle',
+        signatureWeapon: 'cannon',
+        shirtColor: '#2563eb',
+        hairColor: '#475569',
+        skinColor: '#fde68a',
+        hatStyle: 'cap',
+        x: RIGHT_HOUSE_X - 110,
+        y: GROUND_Y - 140,
+        angle: 0,
+        hp: 60,
+        maxHp: 60,
+        alive: true,
+        koTimer: 0,
+        hitFlash: 0,
+      },
+    ],
+    projectiles: [],
+    shockwaves: [],
+    mysteryBoxes: [],
+    aim: null,
+    hud: {
+      turnNumber: 1,
+      activeTeam: 'left',
+      activeNeighborId: 'left_0',
+      activeNeighborName: 'Granny',
+      phase: 'aiming',
+      wind: 1.5,
+      turnTimer: 26,
+      selectedWeapon: 'cow',
+      ammo: {
+        left: {
+          cow: -1,
+          sniper: -1,
+          bird: -1,
+          cannon: -1,
+          boulder: -1,
+          babzooka: -1,
+          firework: 3,
+          mole: 2,
+          boomerang: 2,
+          magnet: 2,
+          banana: 2,
+          holy: 1,
+          donkey: 1,
+        },
+        right: {
+          cow: -1,
+          sniper: -1,
+          bird: -1,
+          cannon: -1,
+          boulder: -1,
+          babzooka: -1,
+          firework: 3,
+          mole: 2,
+          boomerang: 2,
+          magnet: 2,
+          banana: 2,
+          holy: 1,
+          donkey: 1,
+        },
+      },
+      leftNeighbors: [{ id: 'left_0', name: 'Granny', hp: 60, maxHp: 60, alive: true, signatureWeapon: 'cow' }],
+      rightNeighbors: [{ id: 'right_0', name: 'Uncle', hp: 60, maxHp: 60, alive: true, signatureWeapon: 'cannon' }],
+      leftIntegrityPct: 100,
+      rightIntegrityPct: 100,
+      leftMapId: 'suburban_classic',
+      rightMapId: 'brownstone_towers',
+      leftMapName: 'Suburban Classic',
+      rightMapName: 'Brownstone Towers',
+      worldMode: 'templates',
+      worldSeed: null,
+      biomeId: 'suburban',
+      landscapeFeature: 'open_meadow',
+      mirrorMode: false,
+      canTriggerAbility: false,
+      activeProjectileWeapon: null,
+      bannerText: null,
+      stats: null,
+    },
+  };
+  return {
+    ...base,
+    ...overrides,
+    hud: {
+      ...base.hud,
+      ...(overrides?.hud ?? {}),
+    },
+  };
+}
 
 test('Phase 5: Responsive mobile portrait zoom avoids clipping & frames active shooter', () => {
   const portraitZoom = computeResponsiveFitZoom(390, 844, 980);
@@ -136,6 +275,269 @@ test('Phase 5: Cinematic camera tracks multi-projectile centroid, impact hold & 
   sim.destroy();
 });
 
+test('Phase 5: CameraDirector auto-focuses shooter on Turn 1 & AI turns, breathes on aim pull, holds settling impact, and handles manual overrides', () => {
+  const dir = createCameraDirectorState();
+  const heights = { left: 960, right: 960 };
+  const turn1Snap = makeMockSnapshot();
+
+  resetCameraDirector(dir, turn1Snap, heights, true);
+  // Step Turn 1 aiming on desktop 1280x720
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, turn1Snap, heights, false, 1.0);
+  assert.equal(dir.phase, 'shooter_focus');
+  assert.ok(dir.targetZoom >= 0.45, `Expected desktop shooter focus zoom >= 0.45, got ${dir.targetZoom}`);
+  assert.ok(dir.targetCx < WORLD_WIDTH / 2 - 400, `Expected focus on left shooter, got targetCx=${dir.targetCx}`);
+
+  // Dynamic aim-pull breathing: pulling full power widens zoom & shifts forward toward valley!
+  const idleZoom = dir.targetZoom;
+  const idleCx = dir.targetCx;
+  const pullingSnap = makeMockSnapshot({
+    aim: {
+      team: 'left',
+      shooterId: 'left_0',
+      origin: { x: LEFT_HOUSE_X + 148, y: GROUND_Y - 154 },
+      pull: { x: -180, y: 120 },
+      weapon: 'cow',
+      active: true,
+    },
+  });
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, pullingSnap, heights, false, 1.05);
+  assert.ok(dir.targetZoom < idleZoom, `Expected aim pull to breathe zoom wider (${dir.targetZoom} < ${idleZoom})`);
+  assert.ok(dir.targetCx > idleCx, `Expected aim pull to shift sightline forward (${dir.targetCx} > ${idleCx})`);
+
+  // AI thinking turn ALSO focuses on the active right-team AI shooter!
+  const aiSnap = makeMockSnapshot({
+    hud: {
+      ...turn1Snap.hud,
+      turnNumber: 2,
+      activeTeam: 'right',
+      activeNeighborId: 'right_0',
+      activeNeighborName: 'Uncle',
+      phase: 'ai_thinking',
+    },
+  });
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, aiSnap, heights, false, 1.2);
+  assert.equal(dir.phase, 'shooter_focus');
+  assert.ok(dir.targetCx > WORLD_WIDTH / 2 + 400, `Expected AI shooter focus on right house, got ${dir.targetCx}`);
+
+  // Switch back to Turn 1 aiming before inspecting Enemy House
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, turn1Snap, heights, false, 1.25);
+  assert.equal(dir.phase, 'shooter_focus');
+
+  // Manual inspect Enemy House -> firing shot cleanly hands back to launch_beat -> flight_follow -> impact_hold (ZERO settling whiplash!)
+  directorFocusPreset(dir, 'enemy', turn1Snap);
+  assert.equal(dir.overrideMode, 'manual_inspect');
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, turn1Snap, heights, false, 1.3);
+  assert.equal(dir.phase, 'user_override');
+  assert.ok(dir.targetCx > WORLD_WIDTH / 2 + 400, `Enemy preset should inspect Oak House, got ${dir.targetCx}`);
+
+  // Firing clears manual_inspect and triggers launch_beat + directional recoil kick
+  notifyCameraEvent(dir, { type: 'shot_fired', x: LEFT_HOUSE_X + 148, y: GROUND_Y - 154, vx: 20, vy: -10, team: 'left', weapon: 'cannon' }, turn1Snap);
+  assert.equal(dir.overrideMode, 'auto');
+  assert.ok(dir.launchHoldTimer > 0.05);
+  assert.ok(dir.kickX < 0, 'Left shot should impart negative X recoil kick');
+
+  const flightSnap = makeMockSnapshot({
+    hud: { ...turn1Snap.hud, phase: 'flying' },
+    projectiles: [
+      {
+        id: 'p1',
+        weapon: 'cannon',
+        team: 'left',
+        x: 2300,
+        y: 780,
+        vx: 18,
+        vy: 3,
+        angle: 0,
+        radius: 18,
+        fuseRemaining: 3,
+        abilityUsed: false,
+        bounces: 0,
+        armedToExplode: false,
+        age: 0.6,
+      },
+    ],
+  });
+  // Immediately after firing, launch_beat holds briefly so shooter recoil + muzzle flash read clearly
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, flightSnap, heights, false, 1.45);
+  assert.equal(dir.phase, 'launch_beat');
+  // After 0.12s recoil beat expires, seamlessly hands off to flight_follow
+  for (let i = 0; i < 8; i++) {
+    stepCameraDirector(dir, 0.02, 0.02, 1280, 720, flightSnap, heights, false, 1.47 + i * 0.02);
+  }
+  assert.equal(dir.phase, 'flight_follow');
+
+  // Wheel scroll during flight adjusts flightZoomBias without switching to manual_inspect
+  const prevUserCx = dir.userTargetCx;
+  directorZoomAtPoint(dir, 1.2, 640, 360, { left: 0, top: 0, width: 1280, height: 720 }, flightSnap);
+  assert.ok(dir.flightZoomBias > 1.1);
+  assert.equal(dir.overrideMode, 'auto');
+  assert.equal(dir.userTargetCx, prevUserCx);
+
+  // Portal warp boosts tracking & clears velocity lead
+  notifyCameraEvent(dir, { type: 'portal_warp', x: 2000, y: 800, targetX: 2800, targetY: 500 }, flightSnap);
+  assert.ok(dir.warpBoostTimer > 0.2);
+  assert.equal(dir.smoothVelLeadX, 0);
+
+  // Explosion at Oak House followed by settling phase: MUST hold on Oak House, NOT snap back to left shooter!
+  notifyCameraEvent(dir, { type: 'explosion', x: RIGHT_HOUSE_X - 80, y: GROUND_Y - 160, radius: 180, intensity: 1.2, weapon: 'cannon' }, flightSnap);
+  const settleSnap = makeMockSnapshot({
+    hud: { ...turn1Snap.hud, phase: 'settling' },
+    projectiles: [],
+  });
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, settleSnap, heights, false, 1.8);
+  assert.equal(dir.phase, 'impact_hold');
+  assert.ok(dir.targetCx > WORLD_WIDTH / 2 + 250, `Expected settling impact_hold to stay on Oak House, got ${dir.targetCx}`);
+
+  // Final match-winning KO triggers dramatic close-up final_ko_cam
+  const finalKoSnap = makeMockSnapshot({
+    neighbors: [
+      turn1Snap.neighbors[0],
+      { ...turn1Snap.neighbors[1], alive: false, hp: 0, koTimer: 1.2 },
+    ],
+    hud: { ...turn1Snap.hud, phase: 'settling' },
+  });
+  notifyCameraEvent(dir, { type: 'ko', x: RIGHT_HOUSE_X - 110, y: GROUND_Y - 140, team: 'right' }, finalKoSnap);
+  assert.ok(dir.finalKoTimer >= 1.1, 'Final team elimination must trigger finalKoTimer');
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, finalKoSnap, heights, false, 1.9);
+  assert.equal(dir.phase, 'final_ko_cam');
+  assert.ok(dir.targetZoom >= 0.68);
+  assert.equal(dir.targetCx, RIGHT_HOUSE_X - 110);
+
+  // Peek Map override + Auto-Cam toggle + Panning + Hitstop-frozen shake
+  dir.finalKoTimer = 0;
+  dir.finalKoPos = null;
+  directorSetPeekMap(dir, true);
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, turn1Snap, heights, false, 2.0);
+  assert.equal(dir.targetCx, WORLD_WIDTH / 2);
+  assert.equal(getDirectorStatus(dir).isPeekingMap, true);
+  directorSetPeekMap(dir, false);
+
+  directorSetAutoCam(dir, false);
+  directorFocusPreset(dir, 'left', turn1Snap, 2.0);
+  const beforePanX = dir.userTargetCx;
+  directorPanByScreenDelta(dir, -60, 0);
+  assert.ok(dir.userTargetCx > beforePanX, 'Panning left drag should move camera center right');
+
+  // Hitstop freeze (fxDt === 0) freezes trauma decay cleanly
+  directorSetReducedShake(dir, false);
+  directorAddTrauma(dir, 0.8);
+  const traumaBeforeFreeze = dir.trauma;
+  stepCameraDirector(dir, 0.016, 0, 1280, 720, turn1Snap, heights, false, 2.1);
+  assert.equal(dir.trauma, traumaBeforeFreeze, 'Trauma must NOT decay during hitstop (fxDt = 0)');
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, turn1Snap, heights, false, 2.12);
+  assert.ok(dir.trauma < traumaBeforeFreeze, 'Trauma must decay when fxDt > 0');
+
+  // Regression checks: overview_peek does NOT block flight_follow and resets on turn_change when autoCamEnabled
+  directorSetAutoCam(dir, true);
+  directorFocusPreset(dir, 'overview', turn1Snap);
+  assert.equal(dir.overrideMode, 'overview_peek');
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, flightSnap, heights, false, 2.2);
+  assert.equal(dir.phase, 'flight_follow', 'overview_peek must not block flight_follow');
+
+  // Regression check: directorZoomByStep(+1) during wide flight adjusts flightZoomBias instead of entering manual_inspect
+  dir.zoom = dir.baseZoom;
+  dir.targetZoom = dir.baseZoom;
+  dir.flightZoomBias = 1.0;
+  directorZoomByStep(dir, 1, flightSnap);
+  assert.ok(dir.flightZoomBias > 1.1, 'Zooming + during wide flight must adjust flightZoomBias');
+  assert.notEqual(dir.overrideMode, 'manual_inspect');
+
+  // Turn transition resets overview_peek back to auto shooter_focus when autoCamEnabled is true
+  directorFocusPreset(dir, 'overview', turn1Snap);
+  assert.equal(dir.overrideMode, 'overview_peek');
+  stepCameraDirector(dir, 0.016, 0.016, 1280, 720, aiSnap, heights, false, 2.25);
+  assert.equal(dir.overrideMode, 'auto', 'Turn change must clear overview_peek back to auto');
+  assert.equal(dir.phase, 'shooter_focus');
+
+  // Regression check: reducedShake preserves full trauma duration (unscaled trauma, attenuated once on output)
+  const dirFull = createCameraDirectorState();
+  const dirCalm = createCameraDirectorState();
+  directorSetReducedShake(dirCalm, true);
+  directorAddTrauma(dirFull, 0.8, 12, 0);
+  directorAddTrauma(dirCalm, 0.8, 12, 0);
+  assert.equal(dirCalm.trauma, dirFull.trauma, 'reducedShake must not pre-scale trauma');
+  stepCameraDirector(dirFull, 0.016, 0.016, 1280, 720, turn1Snap, heights, false, 2.3);
+  stepCameraDirector(dirCalm, 0.016, 0.016, 1280, 720, turn1Snap, heights, false, 2.3);
+  assert.ok(
+    Math.abs(dirCalm.shakeX - dirFull.shakeX * 0.3) < 1e-4,
+    `Expected single 0.3x output attenuation (calm=${dirCalm.shakeX}, full=${dirFull.shakeX})`
+  );
+
+  // GameRenderer public wrapper API verification (for Step 3 App.tsx wiring)
+  const renderer = new GameRenderer();
+  renderer.resetCameraImmediate(turn1Snap);
+  renderer.setAutoCam(true);
+  renderer.setReducedShake(true);
+  renderer.updateCamera(0.016, 1280, 720, turn1Snap, false, 1.0, 0.016);
+  assert.equal(renderer.getCameraStatus().phase, 'shooter_focus');
+  assert.equal(renderer.getCameraStatus().reducedShake, true);
+  renderer.focusPreset('enemy', turn1Snap);
+  assert.equal(renderer.getCameraStatus().overrideMode, 'manual_inspect');
+  renderer.notifyCameraEvent(
+    { type: 'shot_fired', x: LEFT_HOUSE_X + 148, y: GROUND_Y - 154, vx: 18, vy: -9, team: 'left', weapon: 'cow' },
+    turn1Snap
+  );
+  assert.equal(renderer.getCameraStatus().overrideMode, 'auto');
+  renderer.setPeekMap(true);
+  assert.equal(renderer.getCameraStatus().isPeekingMap, true);
+  renderer.setPeekMap(false);
+});
+
+test('Phase 5: ParticlePool handles all new events, blast flashes, callout staggering, and dt-safe damping', () => {
+  const pool = new ParticlePool();
+  assert.ok(pool.particles.length >= 900);
+  assert.ok(pool.rings.length >= 48);
+  assert.ok(pool.callouts.length >= 40);
+  assert.ok(pool.flashes.length >= 20);
+
+  // Callout vertical staggering prevents overlapping text at identical coords
+  pool.spawnCallout(1000, 900, '-30', '#ef4444');
+  pool.spawnCallout(1000, 900, 'KO!', '#f59e0b', 1.5, 2, 1.3);
+  const activeCallouts = pool.callouts.filter((c) => c.active);
+  assert.equal(activeCallouts.length, 2);
+  assert.notEqual(activeCallouts[0].y, activeCallouts[1].y, 'Simultaneous callouts must stagger vertically');
+
+  // impact_clack with material tag must NOT spawn a floating text callout
+  pool.clear();
+  pool.emitFromEvent({ type: 'impact_clack', x: 1200, y: 1100, text: 'steel', intensity: 0.9 });
+  assert.equal(pool.callouts.filter((c) => c.active).length, 0);
+
+  // All 12 new SimEventTypes + weapon muzzle blasts emit cleanly without throwing
+  const newEvents = [
+    'grill_ignite',
+    'tv_zap',
+    'couch_bounce',
+    'steel_ricochet',
+    'fuse_tick',
+    'mole_dig',
+    'boomerang_whip',
+    'magnet_pull',
+    'magnet_burst',
+    'crate_break',
+    'trampoline_deflect',
+    'duct_tape_repair',
+    'storm_strike',
+  ] as const;
+  for (const type of newEvents) {
+    pool.emitFromEvent({ type, x: 2200, y: 900, intensity: 1.0 });
+  }
+  assert.ok(pool.particles.some((p) => p.active));
+  assert.ok(pool.flashes.some((f) => f.active));
+  assert.ok(pool.bolts.some((b) => b.active), 'tv_zap / storm_strike / magnet_burst must spawn lightning bolts');
+
+  // Frame-rate independent damping check (1× 1/60s step matches 2× 1/120s steps!)
+  const pool60 = new ParticlePool();
+  const pool120 = new ParticlePool();
+  pool60.spawnParticle(100, 100, 200, 0, 6, 1.0, '#ffffff', 'smoke', 0);
+  pool120.spawnParticle(100, 100, 200, 0, 6, 1.0, '#ffffff', 'smoke', 0);
+  pool60.update(1 / 60);
+  pool120.update(1 / 120);
+  pool120.update(1 / 120);
+  const vx60 = pool60.particles.find((p) => p.active)!.vx;
+  const vx120 = pool120.particles.find((p) => p.active)!.vx;
+  assert.ok(Math.abs(vx60 - vx120) < 1e-6, `Expected dt-independent smoke damping (60Hz=${vx60} vs 120Hz=${vx120})`);
+});
+
 test('Phase 5: Post-match Party Awards compute Demolition Expert, Self-Saboteur, Sniper Ace & Crate Goblin', () => {
   const awards = computePartyAwards({
     winner: 'left',
@@ -179,7 +581,7 @@ test('Phase 5: Post-match Party Awards compute Demolition Expert, Self-Saboteur,
   assert.ok(quickAwards.some((a) => a.id === 'survivor_squad' && a.team === 'right'));
 });
 
-test('Phase 5: SoundEngine headless safety, volume clamping, mute toggle & spatial pan', () => {
+test('Phase 5: SoundEngine headless safety, volume clamping, mute toggle, new synths, dispose & spatial pan', () => {
   const audio = new SoundEngine();
   audio.unlock(); // Safe no-op in Node headless
   audio.setVolume(0.45);
@@ -188,15 +590,24 @@ test('Phase 5: SoundEngine headless safety, volume clamping, mute toggle & spati
   assert.equal(audio.getVolume(), 1.0);
   audio.setVolume(-1.0);
   assert.equal(audio.getVolume(), 0.0);
+  audio.setVolume(0.8);
 
   const mutedAfter = audio.toggleMute();
   assert.equal(mutedAfter, true);
   assert.equal(audio.isMuted(), true);
+  audio.setMuted(false);
 
-  // Play UI click & material impact_clack events safely without AudioContext
+  // Play UI click, timer tick, wind ambience, panned stretch, material clacks & new events safely headless
   audio.playUiClick();
+  audio.playTimerTick(3);
+  audio.setWindAmbience(5.5);
+  audio.playStretch(0.7, LEFT_HOUSE_X);
   audio.playEvent({ type: 'impact_clack', x: 900, y: 1200, text: 'steel', intensity: 1.1 });
   audio.playEvent({ type: 'impact_clack', x: 3500, y: 1200, text: 'glass', intensity: 0.9 });
+  audio.playEvent({ type: 'storm_strike', x: 2200, y: 1100, intensity: 1.3 });
+  audio.playEvent({ type: 'grill_ignite', x: 1000, y: 1200 });
+  audio.playEvent({ type: 'magnet_burst', x: 3300, y: 1000 });
+  audio.dispose();
 
   assert.ok(computeSpatialPan(400) < -0.5);
   assert.ok(computeSpatialPan(WORLD_WIDTH - 400) > 0.5);

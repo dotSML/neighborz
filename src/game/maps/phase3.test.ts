@@ -138,3 +138,24 @@ test('Phase 3: Wind modes (off / gentle / chaotic) and Sudden Death escalation t
   assert.ok(evts.some((e) => e.type === 'storm_strike'), 'Sudden Death must trigger storm_strike');
   sim.destroy();
 });
+
+test('Phase 3: Swept Trampoline Shield blocks supersonic Sniper rounds and stays outside colossal 1440px houses', () => {
+  // Colossal 1440px compound must NOT cap shield inside the house wall at LEFT_HOUSE_X + 540
+  const colossalShield = createTrampolineShield('left', 1440, 'shield_big', 920 + 720);
+  assert.ok(
+    colossalShield.x > 920 + 720,
+    `Shield X (${colossalShield.x}) must sit outside 1440px compound right wall (${920 + 720})`
+  );
+
+  // Supersonic Sniper bullet (step crosses shield from left to right in 1 tick without landing inside AABB)
+  const rightShield = createTrampolineShield('right', 760, 'shield_swept');
+  const swept = computeTrampolineDeflection(
+    { x: rightShield.x + 36, y: rightShield.y },
+    10,
+    { x: 38, y: 0 },
+    'left',
+    rightShield,
+    { x: rightShield.x - 36, y: rightShield.y }
+  );
+  assert.ok(swept && swept.hit && swept.newVel.x < -10, 'Swept segment check must deflect fast Sniper shots');
+});

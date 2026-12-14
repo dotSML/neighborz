@@ -172,5 +172,64 @@ test('Phase 4: Smart Ballistic AI drag-accurate solver hits target closely and u
     () => 0.2
   );
   assert.equal(boomTrigger.trigger, true, 'Ruthless AI should whip Boomerang backward after passing target house');
+
+  // Single-roll ability willingness: when shouldUseAbility === false, 120Hz polling must NEVER trigger (0/120)
+  const noAbilityPlan = { ...plan, shouldUseAbility: false, targetPos: { x: 960, y: 1200 } };
+  let triggeredCount = 0;
+  for (let tick = 0; tick < 120; tick++) {
+    const res = shouldAiTriggerMidFlightAbility(
+      {
+        id: 'p_once',
+        weapon: 'cannon',
+        team: 'right',
+        x: 1250,
+        y: 1080,
+        vx: -16,
+        vy: 4,
+        angle: 0,
+        radius: 18,
+        fuseRemaining: 3,
+        abilityUsed: false,
+        abilityChargesLeft: 1,
+        bounces: 0,
+        armedToExplode: false,
+        age: 0.9,
+      },
+      noAbilityPlan,
+      'casual',
+      () => 0.0
+    );
+    if (res.trigger) triggeredCount++;
+  }
+  assert.equal(triggeredCount, 0, 'Once-per-turn shouldUseAbility=false must prevent 120Hz spam triggering');
+
+  // Firework center-terrain gating: must NOT steer early while still far before center valley
+  const earlyFirework = shouldAiTriggerMidFlightAbility(
+    {
+      id: 'p_fw_early',
+      weapon: 'firework',
+      team: 'right',
+      x: 2800,
+      y: 900,
+      vx: -16,
+      vy: 1,
+      angle: 0,
+      radius: 14,
+      fuseRemaining: 4,
+      abilityUsed: false,
+      abilityChargesLeft: 1,
+      bounces: 0,
+      armedToExplode: false,
+      age: 0.65,
+    },
+    { ...plan, shouldUseAbility: true, targetPos: { x: 960, y: 1200 }, plannedSteerTarget: { x: 960, y: 1200 } },
+    'ruthless',
+    () => 0.1
+  );
+  assert.equal(
+    earlyFirework.trigger,
+    false,
+    'Firework AI must wait until past center-valley terrain before locking steer heading'
+  );
   sim.destroy();
 });

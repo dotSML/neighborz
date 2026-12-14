@@ -1,5 +1,5 @@
-import { GROUND_Y } from './constants';
-import type { ProjectileState, SimEvent } from './types';
+import { GROUND_Y } from './constants.ts';
+import type { ProjectileState, SimEvent } from './types.ts';
 
 export interface ParticleSlot {
   active: boolean;
@@ -37,6 +37,19 @@ export interface CalloutSlot {
   color: string;
   life: number;
   maxLife: number;
+  priority: number;
+  scale: number;
+}
+
+export interface FlashSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  coreColor: string;
+  rimColor: string;
 }
 
 export interface BoltSlot {
@@ -59,15 +72,22 @@ export class ParticlePool {
   public readonly rings: RingSlot[];
   public readonly callouts: CalloutSlot[];
   public readonly bolts: BoltSlot[];
+  public readonly flashes: FlashSlot[];
   private pCursor = 0;
   private rCursor = 0;
   private cCursor = 0;
   private bCursor = 0;
+  private fCursor = 0;
   private trailAccum = 0;
   private trailTick = 0;
 
-  constructor(maxParticles = 640, maxRings = 28, maxCallouts = 30, maxBolts = 16) {
-    this.particles = Array.from({ length: maxParticles }, () => ({
+  constructor(maxParticles = 900, maxRings = 48, maxCallouts = 40, maxBolts = 24, maxFlashes = 20) {
+    const safeP = Math.max(maxParticles, 900);
+    const safeR = Math.max(maxRings, 48);
+    const safeC = Math.max(maxCallouts, 40);
+    const safeB = Math.max(maxBolts, 24);
+    const safeF = Math.max(maxFlashes, 20);
+    this.particles = Array.from({ length: safeP }, () => ({
       active: false,
       x: 0,
       y: 0,
@@ -83,7 +103,7 @@ export class ParticlePool {
       gravity: 400,
     }));
 
-    this.rings = Array.from({ length: maxRings }, () => ({
+    this.rings = Array.from({ length: safeR }, () => ({
       active: false,
       x: 0,
       y: 0,
@@ -94,7 +114,7 @@ export class ParticlePool {
       color: '#f59e0b',
     }));
 
-    this.callouts = Array.from({ length: maxCallouts }, () => ({
+    this.callouts = Array.from({ length: safeC }, () => ({
       active: false,
       x: 0,
       y: 0,
@@ -103,9 +123,11 @@ export class ParticlePool {
       color: '#ffffff',
       life: 0,
       maxLife: 1.0,
+      priority: 0,
+      scale: 1,
     }));
 
-    this.bolts = Array.from({ length: maxBolts }, () => ({
+    this.bolts = Array.from({ length: safeB }, () => ({
       active: false,
       x1: 0,
       y1: 0,
@@ -116,6 +138,17 @@ export class ParticlePool {
       maxLife: 0.35,
       seed: 1,
     }));
+
+    this.flashes = Array.from({ length: safeF }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      radius: 80,
+      life: 0,
+      maxLife: 0.1,
+      coreColor: '#ffffff',
+      rimColor: '#fb923c',
+    }));
   }
 
   public clear(): void {
@@ -123,6 +156,7 @@ export class ParticlePool {
     for (const r of this.rings) r.active = false;
     for (const c of this.callouts) c.active = false;
     for (const b of this.bolts) b.active = false;
+    for (const f of this.flashes) f.active = false;
     this.trailAccum = 0;
   }
 
@@ -167,17 +201,87 @@ export class ParticlePool {
     slot.color = color;
   }
 
-  public spawnCallout(x: number, y: number, text: string, color: string, maxLife = 1.05): void {
-    const slot = this.callouts[this.cCursor];
-    this.cCursor = (this.cCursor + 1) % this.callouts.length;
+  public spawnCallout(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    maxLife = 1.05,
+    priority = 0,
+    scale = 1
+  ): void {
+    // Stagger vertically when overlapping another active callout so multi-hit numbers stay crisp!
+    let targetY = y;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let clash = false;
+      for (let i = 0; i < this.callouts.length; i++) {
+        const other = this.callouts[i];
+        if (!other.active) continue;
+        if (Math.abs(other.x - x) < 76 && Math.abs(other.y - targetY) < 34) {
+          clash = true;
+          break;
+        }
+      }
+      if (!clash) break;
+      targetY -= 32;
+    }
+
+    // Prefer an inactive slot, otherwise overwrite lowest-priority/oldest slot (never clobbering active KO/victory callouts!)
+    let chosenIdx = -1;
+    for (let i = 0; i < this.callouts.length; i++) {
+      const idx = (this.cCursor + i) % this.callouts.length;
+      if (!this.callouts[idx].active) {
+        chosenIdx = idx;
+        break;
+      }
+    }
+    if (chosenIdx === -1) {
+      let bestScore = Infinity;
+      for (let i = 0; i < this.callouts.length; i++) {
+        const idx = (this.cCursor + i) % this.callouts.length;
+        const c = this.callouts[idx];
+        const score = c.priority * 10 + c.life;
+        if (score < bestScore && c.priority <= priority) {
+          bestScore = score;
+          chosenIdx = idx;
+        }
+      }
+      if (chosenIdx === -1) {
+        chosenIdx = this.cCursor;
+      }
+    }
+    this.cCursor = (chosenIdx + 1) % this.callouts.length;
+    const slot = this.callouts[chosenIdx];
     slot.active = true;
     slot.x = x;
-    slot.y = y;
-    slot.vy = -58;
+    slot.y = targetY;
+    slot.vy = priority >= 2 ? -48 : -60;
     slot.text = text;
     slot.color = color;
     slot.life = maxLife;
     slot.maxLife = maxLife;
+    slot.priority = priority;
+    slot.scale = scale;
+  }
+
+  public spawnFlash(
+    x: number,
+    y: number,
+    radius: number,
+    maxLife = 0.1,
+    coreColor = '#ffffff',
+    rimColor = '#fb923c'
+  ): void {
+    const slot = this.flashes[this.fCursor];
+    this.fCursor = (this.fCursor + 1) % this.flashes.length;
+    slot.active = true;
+    slot.x = x;
+    slot.y = y;
+    slot.radius = radius;
+    slot.life = maxLife;
+    slot.maxLife = maxLife;
+    slot.coreColor = coreColor;
+    slot.rimColor = rimColor;
   }
 
   public spawnBolt(
@@ -202,8 +306,18 @@ export class ParticlePool {
   }
 
   public emitFromEvent(evt: SimEvent): void {
-    if (evt.text) {
-      this.spawnCallout(evt.x, evt.y, evt.text, evt.color ?? '#ffffff', evt.type === 'ko' ? 1.4 : 1.0);
+    if (evt.text && evt.type !== 'impact_clack') {
+      const isHigh = evt.type === 'ko' || evt.type === 'victory';
+      const isMed = evt.type === 'wmd_unlock' || evt.type === 'anomaly_start' || evt.type === 'storm_strike';
+      this.spawnCallout(
+        evt.x,
+        evt.y,
+        evt.text,
+        evt.color ?? '#ffffff',
+        isHigh ? 1.55 : isMed ? 1.25 : 1.02,
+        isHigh ? 2 : isMed ? 1 : 0,
+        isHigh ? 1.28 : isMed ? 1.12 : 1.0
+      );
     }
 
     switch (evt.type) {
@@ -241,6 +355,14 @@ export class ParticlePool {
 
         this.spawnRing(evt.x, evt.y, r * 1.22, isHoly ? 0.5 : 0.36, outerColor);
         this.spawnRing(evt.x, evt.y, r * 0.85, isHoly ? 0.36 : 0.25, innerColor);
+        this.spawnFlash(
+          evt.x,
+          evt.y,
+          r * (isHoly ? 1.38 : 1.05),
+          isHoly ? 0.16 : 0.1,
+          '#ffffff',
+          innerColor
+        );
         if (isHoly) {
           this.spawnRing(evt.x, evt.y, r * 1.48, 0.58, '#ffffff');
         }
@@ -326,6 +448,7 @@ export class ParticlePool {
       }
       case 'donkey_smash': {
         this.spawnRing(evt.x, evt.y, 128, 0.32, '#cbd5e1');
+        this.spawnFlash(evt.x, evt.y, 118, 0.11, '#ffffff', '#94a3b8');
         for (let i = 0; i < 18; i++) {
           const a = -Math.PI * Math.random();
           const sp = 120 + Math.random() * 260;
@@ -605,6 +728,7 @@ export class ParticlePool {
       case 'sniper_pierce': {
         const baseAngle = Math.atan2(evt.vy ?? 0, evt.vx ?? 1);
         this.spawnRing(evt.x, evt.y, 68, 0.2, '#f87171');
+        this.spawnFlash(evt.x, evt.y, evt.type === 'sniper_fire' ? 58 : 42, 0.08, '#ffffff', '#f87171');
         for (let i = 0; i < 14; i++) {
           const a = baseAngle + (Math.random() - 0.5) * 0.7;
           const sp = 180 + Math.random() * 310;
@@ -618,6 +742,21 @@ export class ParticlePool {
             i % 2 === 0 ? '#fca5a5' : '#fef08a',
             'spark',
             60
+          );
+        }
+        if (evt.type === 'sniper_fire') {
+          // Eject spinning golden brass shell casing backward!
+          const backDir = (evt.vx ?? 1) >= 0 ? -1 : 1;
+          this.spawnParticle(
+            evt.x + backDir * 8,
+            evt.y - 4,
+            backDir * (85 + Math.random() * 45),
+            -155 - Math.random() * 45,
+            4.2,
+            0.78,
+            '#facc15',
+            'shard',
+            660
           );
         }
         break;
@@ -663,11 +802,10 @@ export class ParticlePool {
         break;
       }
       case 'bounce':
-      case 'moo':
-      case 'shot_fired': {
-        for (let i = 0; i < 6; i++) {
+      case 'moo': {
+        for (let i = 0; i < 7; i++) {
           const a = Math.random() * Math.PI * 2;
-          const sp = 45 + Math.random() * 110;
+          const sp = 45 + Math.random() * 115;
           this.spawnParticle(
             evt.x,
             evt.y,
@@ -675,10 +813,138 @@ export class ParticlePool {
             Math.sin(a) * sp - 30,
             4 + Math.random() * 4,
             0.35 + Math.random() * 0.2,
-            '#f8fafc',
+            evt.type === 'moo' && i % 2 === 0 ? '#fef08a' : '#f8fafc',
             'smoke',
             80
           );
+        }
+        break;
+      }
+      case 'shot_fired': {
+        const dir = evt.team === 'right' ? -1 : 1;
+        const baseA = Math.atan2(evt.vy ?? -8, evt.vx ?? dir * 16);
+        const w = evt.weapon ?? 'cow';
+        if (w === 'sniper') {
+          // Sniper has dedicated directional muzzle FX in sniper_fire; emit crisp supersonic ring only
+          this.spawnRing(evt.x, evt.y, 44, 0.16, '#fca5a5');
+        } else if (w === 'babzooka') {
+          // Orange front ignition flare + smoky rear backblast plume!
+          this.spawnFlash(evt.x, evt.y, 64, 0.09, '#fef08a', '#f97316');
+          this.spawnRing(evt.x, evt.y, 58, 0.22, '#fb923c');
+          for (let i = 0; i < 14; i++) {
+            const isBack = i < 9;
+            const a = isBack ? baseA + Math.PI + (Math.random() - 0.5) * 0.55 : baseA + (Math.random() - 0.5) * 0.4;
+            const sp = isBack ? 110 + Math.random() * 180 : 140 + Math.random() * 140;
+            this.spawnParticle(
+              evt.x,
+              evt.y,
+              Math.cos(a) * sp,
+              Math.sin(a) * sp - 10,
+              isBack ? 7 + Math.random() * 6 : 4.5 + Math.random() * 3,
+              isBack ? 0.45 + Math.random() * 0.22 : 0.24,
+              isBack ? (i % 3 === 0 ? '#fb923c' : '#94a3b8') : '#fde047',
+              isBack && i % 3 !== 0 ? 'smoke' : 'spark',
+              isBack ? -35 : 80
+            );
+          }
+        } else if (w === 'cannon') {
+          // Black-powder blast puff + hot orange embers
+          this.spawnFlash(evt.x, evt.y, 56, 0.085, '#fef08a', '#f59e0b');
+          this.spawnRing(evt.x, evt.y, 54, 0.2, '#fb923c');
+          for (let i = 0; i < 12; i++) {
+            const a = baseA + (Math.random() - 0.5) * 0.85;
+            const sp = 85 + Math.random() * 195;
+            const isSmoke = i >= 6;
+            this.spawnParticle(
+              evt.x,
+              evt.y,
+              Math.cos(a) * sp,
+              Math.sin(a) * sp - 18,
+              isSmoke ? 8 + Math.random() * 6 : 4 + Math.random() * 3,
+              isSmoke ? 0.48 + Math.random() * 0.2 : 0.28,
+              isSmoke ? '#64748b' : i % 2 === 0 ? '#fde047' : '#f97316',
+              isSmoke ? 'smoke' : 'spark',
+              isSmoke ? -45 : 220
+            );
+          }
+        } else if (w === 'boulder' || w === 'mole') {
+          // Heavy dusty heave kick-up
+          this.spawnRing(evt.x, evt.y, 52, 0.2, '#cbd5e1');
+          for (let i = 0; i < 10; i++) {
+            const a = baseA + (Math.random() - 0.5) * 1.1;
+            const sp = 60 + Math.random() * 150;
+            this.spawnParticle(
+              evt.x,
+              evt.y + 8,
+              Math.cos(a) * sp,
+              Math.sin(a) * sp - 30,
+              i % 2 === 0 ? 7 + Math.random() * 4 : 4.5 + Math.random() * 3,
+              0.42 + Math.random() * 0.2,
+              i % 2 === 0 ? '#d6c7b2' : '#78716c',
+              i % 2 === 0 ? 'smoke' : 'shard',
+              i % 2 === 0 ? -20 : 540
+            );
+          }
+        } else if (w === 'bird') {
+          this.spawnRing(evt.x, evt.y, 44, 0.18, '#38bdf8');
+          for (let i = 0; i < 9; i++) {
+            const a = baseA + Math.PI + (Math.random() - 0.5) * 1.1;
+            const sp = 55 + Math.random() * 120;
+            this.spawnParticle(
+              evt.x,
+              evt.y,
+              Math.cos(a) * sp,
+              Math.sin(a) * sp - 20,
+              5.5 + Math.random() * 3,
+              0.55 + Math.random() * 0.25,
+              i % 2 === 0 ? '#f8fafc' : '#7dd3fc',
+              'feather',
+              110
+            );
+          }
+        } else if (w === 'firework' || w === 'holy' || w === 'magnet' || w === 'boomerang') {
+          const accent =
+            w === 'firework'
+              ? '#ec4899'
+              : w === 'holy'
+                ? '#fef08a'
+                : w === 'magnet'
+                  ? '#a855f7'
+                  : '#10b981';
+          this.spawnRing(evt.x, evt.y, 48, 0.2, accent);
+          for (let i = 0; i < 10; i++) {
+            const a = baseA + (Math.random() - 0.5) * 1.0;
+            const sp = 80 + Math.random() * 165;
+            this.spawnParticle(
+              evt.x,
+              evt.y,
+              Math.cos(a) * sp,
+              Math.sin(a) * sp - 15,
+              4.2 + Math.random() * 3,
+              0.36 + Math.random() * 0.2,
+              i % 2 === 0 ? accent : '#ffffff',
+              'spark',
+              60
+            );
+          }
+        } else {
+          // Snappy elastic pop + puff for Cow / Banana / Donkey Flare
+          this.spawnRing(evt.x, evt.y, 42, 0.16, w === 'banana' ? '#fde047' : '#f8fafc');
+          for (let i = 0; i < 8; i++) {
+            const a = baseA + (Math.random() - 0.5) * 1.2;
+            const sp = 55 + Math.random() * 125;
+            this.spawnParticle(
+              evt.x,
+              evt.y,
+              Math.cos(a) * sp,
+              Math.sin(a) * sp - 25,
+              5 + Math.random() * 4,
+              0.36 + Math.random() * 0.2,
+              w === 'banana' && i % 2 === 0 ? '#fef08a' : '#f8fafc',
+              i < 4 ? 'spark' : 'smoke',
+              i < 4 ? 140 : -20
+            );
+          }
         }
         break;
       }
@@ -936,6 +1202,282 @@ export class ParticlePool {
         }
         break;
       }
+      case 'grill_ignite': {
+        // Pressurized propane blue-flame jet + warning sparks!
+        this.spawnRing(evt.x, evt.y, 52, 0.2, '#38bdf8');
+        this.spawnFlash(evt.x, evt.y, 44, 0.08, '#ffffff', '#38bdf8');
+        for (let i = 0; i < 14; i++) {
+          const a = -Math.PI * 0.85 + Math.random() * Math.PI * 0.7;
+          const sp = 95 + Math.random() * 185;
+          this.spawnParticle(
+            evt.x,
+            evt.y - 6,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 50,
+            4 + Math.random() * 3.5,
+            0.26 + Math.random() * 0.15,
+            i % 3 === 0 ? '#38bdf8' : i % 2 === 0 ? '#f97316' : '#fef08a',
+            'spark',
+            180
+          );
+        }
+        break;
+      }
+      case 'tv_zap': {
+        this.spawnRing(evt.x, evt.y, 76, 0.28, '#38bdf8');
+        this.spawnFlash(evt.x, evt.y, 56, 0.09, '#ffffff', '#38bdf8');
+        if (evt.targetX !== undefined && evt.targetY !== undefined) {
+          this.spawnBolt(evt.x, evt.y, evt.targetX, evt.targetY, '#38bdf8', 0.36);
+        } else {
+          for (let b = 0; b < 3; b++) {
+            const ba = (b / 3) * Math.PI * 2 + Math.random() * 0.6;
+            this.spawnBolt(evt.x, evt.y, evt.x + Math.cos(ba) * 68, evt.y + Math.sin(ba) * 68, '#38bdf8', 0.28);
+          }
+        }
+        for (let i = 0; i < 16; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 90 + Math.random() * 210;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            4 + Math.random() * 3,
+            0.3 + Math.random() * 0.2,
+            i % 2 === 0 ? '#7dd3fc' : '#fef08a',
+            'spark',
+            220
+          );
+        }
+        break;
+      }
+      case 'couch_bounce': {
+        this.spawnRing(evt.x, evt.y, 64, 0.24, '#fb923c');
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI * 0.9 + Math.random() * Math.PI * 0.8;
+          const sp = 55 + Math.random() * 120;
+          this.spawnParticle(
+            evt.x + (Math.random() - 0.5) * 26,
+            evt.y - 6,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 25,
+            5.5 + Math.random() * 4,
+            0.4 + Math.random() * 0.22,
+            i % 2 === 0 ? '#fed7aa' : '#fef08a',
+            i < 5 ? 'smoke' : 'spark',
+            i < 5 ? -20 : 200
+          );
+        }
+        break;
+      }
+      case 'steel_ricochet': {
+        const baseA = Math.atan2(evt.vy ?? -6, evt.vx ?? 10);
+        this.spawnRing(evt.x, evt.y, 52, 0.18, '#fef08a');
+        this.spawnFlash(evt.x, evt.y, 40, 0.07, '#ffffff', '#facc15');
+        for (let i = 0; i < 14; i++) {
+          const a = baseA + (Math.random() - 0.5) * 1.4;
+          const sp = 160 + Math.random() * 280;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 30,
+            3.5 + Math.random() * 2.5,
+            0.25 + Math.random() * 0.18,
+            i % 2 === 0 ? '#ffffff' : '#fde047',
+            'spark',
+            420
+          );
+        }
+        break;
+      }
+      case 'fuse_tick': {
+        this.spawnRing(evt.x, evt.y, 34, 0.14, '#ef4444');
+        for (let i = 0; i < 5; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 45 + Math.random() * 85;
+          this.spawnParticle(
+            evt.x,
+            evt.y - 10,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 25,
+            3.5,
+            0.18,
+            i % 2 === 0 ? '#fef08a' : '#ef4444',
+            'spark',
+            260
+          );
+        }
+        break;
+      }
+      case 'mole_dig': {
+        this.spawnRing(evt.x, evt.y, 72, 0.26, '#a16207');
+        for (let i = 0; i < 16; i++) {
+          const a = -Math.PI * 0.15 - Math.random() * Math.PI * 0.7;
+          const sp = 110 + Math.random() * 230;
+          this.spawnParticle(
+            evt.x + (Math.random() - 0.5) * 18,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 50,
+            5.5 + Math.random() * 4.5,
+            0.52 + Math.random() * 0.28,
+            i % 3 === 0 ? '#d6c7b2' : i % 2 === 0 ? '#92400e' : '#78716c',
+            i % 4 === 0 ? 'smoke' : 'shard',
+            i % 4 === 0 ? -25 : 680
+          );
+        }
+        break;
+      }
+      case 'boomerang_whip': {
+        this.spawnRing(evt.x, evt.y, 78, 0.24, '#10b981');
+        for (let i = 0; i < 14; i++) {
+          const a = (i / 14) * Math.PI * 2;
+          const sp = 110 + Math.random() * 170;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            4.5 + Math.random() * 3,
+            0.32 + Math.random() * 0.16,
+            i % 2 === 0 ? '#34d399' : '#ffffff',
+            'spark',
+            30
+          );
+        }
+        break;
+      }
+      case 'magnet_pull': {
+        this.spawnRing(evt.x, evt.y, evt.radius ?? 140, 0.26, '#a855f7');
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
+          const rStart = 55 + Math.random() * 85;
+          this.spawnParticle(
+            evt.x + Math.cos(a) * rStart,
+            evt.y + Math.sin(a) * rStart,
+            -Math.cos(a) * 185,
+            -Math.sin(a) * 185,
+            4.2,
+            0.34,
+            i % 2 === 0 ? '#c084fc' : '#38bdf8',
+            'spark',
+            0
+          );
+        }
+        break;
+      }
+      case 'magnet_burst': {
+        const r = evt.radius ?? 180;
+        this.spawnFlash(evt.x, evt.y, r * 1.15, 0.14, '#ffffff', '#a855f7');
+        this.spawnRing(evt.x, evt.y, r * 1.25, 0.44, '#c084fc');
+        this.spawnRing(evt.x, evt.y, r * 0.8, 0.3, '#38bdf8');
+        for (let b = 0; b < 4; b++) {
+          const ba = (b / 4) * Math.PI * 2 + Math.random() * 0.4;
+          this.spawnBolt(evt.x, evt.y, evt.x + Math.cos(ba) * r * 0.72, evt.y + Math.sin(ba) * r * 0.72, '#c084fc', 0.34);
+        }
+        for (let i = 0; i < 28; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 140 + Math.random() * 320;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 45,
+            4.5 + Math.random() * 4,
+            0.42 + Math.random() * 0.25,
+            i % 3 === 0 ? '#ffffff' : i % 2 === 0 ? '#a855f7' : '#38bdf8',
+            'spark',
+            180
+          );
+        }
+        break;
+      }
+      case 'crate_break': {
+        this.spawnFlash(evt.x, evt.y, 76, 0.1, '#ffffff', '#facc15');
+        this.spawnRing(evt.x, evt.y, 110, 0.36, '#facc15');
+        for (let i = 0; i < 22; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 100 + Math.random() * 240;
+          const isPlank = i < 10;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 80,
+            isPlank ? 6 + Math.random() * 5 : 4.5 + Math.random() * 3.5,
+            0.55 + Math.random() * 0.32,
+            isPlank ? '#d97706' : i % 2 === 0 ? '#fef08a' : '#ffffff',
+            isPlank ? 'shard' : 'spark',
+            isPlank ? 620 : 180
+          );
+        }
+        break;
+      }
+      case 'trampoline_deflect': {
+        this.spawnRing(evt.x, evt.y, 92, 0.28, '#22d3ee');
+        this.spawnRing(evt.x, evt.y, 58, 0.18, '#a7f3d0');
+        for (let i = 0; i < 14; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 110 + Math.random() * 190;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp,
+            4.5 + Math.random() * 3,
+            0.34,
+            i % 2 === 0 ? '#22d3ee' : '#34d399',
+            'spark',
+            100
+          );
+        }
+        break;
+      }
+      case 'duct_tape_repair': {
+        this.spawnRing(evt.x, evt.y, 118, 0.42, '#94a3b8');
+        this.spawnRing(evt.x, evt.y, 82, 0.3, '#38bdf8');
+        for (let i = 0; i < 18; i++) {
+          const a = (i / 18) * Math.PI * 2;
+          const sp = 75 + Math.random() * 150;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 55,
+            4.5 + Math.random() * 3,
+            0.52,
+            i % 2 === 0 ? '#e2e8f0' : '#7dd3fc',
+            'spark',
+            40
+          );
+        }
+        break;
+      }
+      case 'storm_strike': {
+        // Dramatic Sudden Death lightning bolt from upper sky straight to impact point!
+        const skyY = Math.min(-450, evt.y - 880);
+        this.spawnBolt(evt.x + (Math.random() - 0.5) * 90, skyY, evt.x, evt.y, '#fef08a', 0.44);
+        this.spawnBolt(evt.x + (Math.random() - 0.5) * 40, skyY, evt.x, evt.y, '#38bdf8', 0.34);
+        this.spawnFlash(evt.x, evt.y, 145, 0.15, '#ffffff', '#fde047');
+        this.spawnRing(evt.x, evt.y, 165, 0.44, '#fef08a');
+        for (let i = 0; i < 24; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 140 + Math.random() * 320;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 90,
+            4.5 + Math.random() * 4,
+            0.45 + Math.random() * 0.25,
+            i % 2 === 0 ? '#fef08a' : '#7dd3fc',
+            'spark',
+            260
+          );
+        }
+        break;
+      }
       default:
         break;
     }
@@ -1111,6 +1653,46 @@ export class ParticlePool {
             'smoke',
             -20
           );
+        } else if (pr.weapon === 'mole' && this.trailTick % 2 === 0) {
+          this.spawnParticle(
+            tailX,
+            tailY,
+            backX * 45 + (Math.random() - 0.5) * 36,
+            backY * 45 - 20,
+            4.5 + Math.random() * 3,
+            0.34,
+            this.trailTick % 4 === 0 ? '#fbbf24' : '#92400e',
+            this.trailTick % 4 === 0 ? 'spark' : 'shard',
+            460
+          );
+        } else if (pr.weapon === 'boomerang' && this.trailTick % 2 === 0) {
+          this.spawnParticle(
+            tailX,
+            tailY,
+            backX * 35 + (Math.random() - 0.5) * 28,
+            backY * 35 + (Math.random() - 0.5) * 28,
+            4.2,
+            0.26,
+            pr.variant === 'returning' ? '#34d399' : '#a7f3d0',
+            'spark',
+            0
+          );
+        } else if (pr.weapon === 'magnet') {
+          if (this.trailTick % 2 === 0 || pr.variant === 'vortex') {
+            const a = this.trailTick * 0.9 + i;
+            const rOff = pr.variant === 'vortex' ? 28 : 10;
+            this.spawnParticle(
+              pr.x + Math.cos(a) * rOff,
+              pr.y + Math.sin(a) * rOff,
+              -Math.cos(a) * 45,
+              -Math.sin(a) * 45,
+              4.0,
+              0.28,
+              this.trailTick % 2 === 0 ? '#c084fc' : '#38bdf8',
+              'spark',
+              0
+            );
+          }
         }
 
         if (pr.boosted) {
@@ -1151,7 +1733,7 @@ export class ParticlePool {
         p.vAngle *= 0.7;
       }
       if (p.shape === 'smoke' || p.shape === 'feather') {
-        p.vx *= 0.96;
+        p.vx *= Math.pow(0.96, dt * 60);
       }
     }
 
@@ -1176,7 +1758,7 @@ export class ParticlePool {
         continue;
       }
       c.y += c.vy * dt;
-      c.vy *= 0.94;
+      c.vy *= Math.pow(0.94, dt * 60);
     }
 
     for (let i = 0; i < this.bolts.length; i++) {
@@ -1185,6 +1767,15 @@ export class ParticlePool {
       b.life -= dt;
       if (b.life <= 0) {
         b.active = false;
+      }
+    }
+
+    for (let i = 0; i < this.flashes.length; i++) {
+      const f = this.flashes[i];
+      if (!f.active) continue;
+      f.life -= dt;
+      if (f.life <= 0) {
+        f.active = false;
       }
     }
   }

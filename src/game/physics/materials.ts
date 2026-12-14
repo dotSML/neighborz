@@ -24,11 +24,11 @@ export interface MaterialSpec {
 
 export const MATERIAL_PROPS: Record<BlockMaterial, MaterialSpec> = {
   wood: {
-    hp: 215,
+    hp: 170,
     density: 0.0024,
     friction: 0.94,
     restitution: 0.04,
-    damageResist: 1.65,
+    damageResist: 1.48,
     blastOcclusion: 0.83,
     blastForceScale: 0.28,
     isStructural: true,
@@ -36,11 +36,11 @@ export const MATERIAL_PROPS: Record<BlockMaterial, MaterialSpec> = {
     stroke: '#784820',
   },
   brick: {
-    hp: 360,
+    hp: 265,
     density: 0.0046,
     friction: 0.97,
     restitution: 0.03,
-    damageResist: 2.08,
+    damageResist: 1.72,
     blastOcclusion: 0.66,
     blastForceScale: 0.2,
     isStructural: true,
@@ -60,11 +60,11 @@ export const MATERIAL_PROPS: Record<BlockMaterial, MaterialSpec> = {
     stroke: '#3a7d99',
   },
   roof: {
-    hp: 265,
+    hp: 200,
     density: 0.0031,
     friction: 0.95,
     restitution: 0.04,
-    damageResist: 1.85,
+    damageResist: 1.56,
     blastOcclusion: 0.74,
     blastForceScale: 0.25,
     isStructural: true,

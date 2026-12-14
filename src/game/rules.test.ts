@@ -21,6 +21,7 @@ import {
   computeZoomAroundPoint,
   computeShockwaveStep,
   computeAiPull,
+  computeScreenSpaceSlingshotPull,
   computeSlingshotVelocity,
   computeStandingColumnTopY,
   computeSupportedWallpaperSpans,
@@ -40,6 +41,8 @@ import {
   selectMatchMaps,
 } from './rules';
 import {
+  CLASSIC_PARTY_MAP_IDS,
+  EPIC_TEMPLATE_MAP_IDS,
   getHouseBlueprint,
   getHouseMapSpec,
   getHouseWallpaperRects,
@@ -172,8 +175,10 @@ test('map roster sanitizer and mirror mode selector enforce roster & symmetry ru
   assert.equal(single.rightMapId, 'citadel');
 });
 
-test('all 16 colossal house, cathedral, hanging-garden, opera, cliffside & sky-platform maps remain 100% stable with 6 family neighbors after settling 180 physics ticks', () => {
-  assert.equal(HOUSE_MAP_ORDER.length, 16);
+test('all 20 maps (4 Classic Party + 16 Epic Landmarks) remain 100% stable with 6 family neighbors after settling 180 physics ticks', () => {
+  assert.equal(CLASSIC_PARTY_MAP_IDS.length, 4);
+  assert.equal(EPIC_TEMPLATE_MAP_IDS.length, 16);
+  assert.equal(HOUSE_MAP_ORDER.length, 20);
   assert.ok(getHouseMapSpec('grand_cathedral').footprintWidth >= 820, 'grand_cathedral should span >=820px wide');
   assert.ok(getHouseMapSpec('hanging_gardens').footprintWidth >= 860, 'hanging_gardens should span >=860px wide');
   assert.ok(getHouseMapSpec('clockwork_opera').footprintWidth >= 800, 'clockwork_opera should span >=800px wide');
@@ -184,8 +189,14 @@ test('all 16 colossal house, cathedral, hanging-garden, opera, cliffside & sky-p
   assert.ok(getHouseMapSpec('mega_skyscraper').footprintHeight >= 2050, 'mega_skyscraper should tower >=2050px tall');
   for (const mapId of HOUSE_MAP_ORDER) {
     const spec = getHouseMapSpec(mapId);
-    assert.ok(spec.footprintWidth >= 560, `${mapId} should be a substantial structure (>=560px), got ${spec.footprintWidth}`);
-    assert.ok(spec.footprintHeight >= 870, `${mapId} should be a towering structure (>=870px), got ${spec.footprintHeight}`);
+    const isClassic = CLASSIC_PARTY_MAP_IDS.includes(mapId);
+    if (isClassic) {
+      assert.ok(spec.footprintWidth >= 400, `${mapId} Classic Party map should span >=400px, got ${spec.footprintWidth}`);
+      assert.ok(spec.footprintHeight >= 440, `${mapId} Classic Party map should tower >=440px, got ${spec.footprintHeight}`);
+    } else {
+      assert.ok(spec.footprintWidth >= 560, `${mapId} should be a substantial structure (>=560px), got ${spec.footprintWidth}`);
+      assert.ok(spec.footprintHeight >= 870, `${mapId} should be a towering structure (>=870px), got ${spec.footprintHeight}`);
+    }
 
     const sim = new NeighborhoodSimulation({
       aiTeams: { left: false, right: false },
@@ -203,6 +214,7 @@ test('all 16 colossal house, cathedral, hanging-garden, opera, cliffside & sky-p
     assert.equal(snap.hud.rightIntegrityPct, 100, `Oak House (${mapId}) should stand 100% intact`);
     assert.equal(snap.hud.leftNeighbors.filter((n) => n.alive).length, 6, `${mapId} left should have 6 alive neighbors`);
     assert.equal(snap.hud.rightNeighbors.filter((n) => n.alive).length, 6, `${mapId} right should have 6 alive neighbors`);
+    sim.destroy();
   }
 });
 
@@ -262,6 +274,9 @@ test('Catacow triggers mini-explosions on bounce 1 (MOO-POP!) and bounce 2 (MOO-
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['treehouse'],
+    worldSeed: 'COW-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -295,6 +310,9 @@ test('death bird supports multiple mid-air flaps and explodes on impact', () => 
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['pagoda'],
+    worldSeed: 'BIRD-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -321,6 +339,9 @@ test('triple cannon splits into 3 explosive shells mid-air and early splits exit
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['observatory'],
+    worldSeed: 'CANNON-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -341,6 +362,9 @@ test('fireworks turbo boost flies straight and explodes on impact', () => {
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['observatory'],
+    worldSeed: 'FIREWORK-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -365,6 +389,9 @@ test('banana bomb splits into 5 hyper-bouncy mini-bananas that chain-explode', (
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['mansion'],
+    worldSeed: 'BANANA-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -391,6 +418,9 @@ test('holy hand grenade settles, sings Hallelujah, then unleashes a colossal exp
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['galleon'],
+    worldSeed: 'HOLY-1001',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -415,6 +445,9 @@ test('concrete donkey target flare summons giant stone donkey that smashes throu
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['galleon'],
+    worldSeed: 'DONKEY-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -513,6 +546,9 @@ test('neighbors have punchy 60 HP and die fast to direct blasts while colossal h
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['galleon'],
+    worldSeed: 'GALLEON-KO-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   const initial = sim.getSnapshot(1);
@@ -608,6 +644,9 @@ test('dynamic physics destruction cleaves glass windows, snaps structural beams,
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['treehouse'],
+    worldSeed: 'COW-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -663,6 +702,9 @@ test('Toddler Sniper flies along a near-flat laser line and pierces wooden house
     aiTeams: { left: false, right: false },
     mirrorMode: true,
     enabledMaps: ['treehouse'],
+    worldSeed: 'COW-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -696,6 +738,9 @@ test('Stone Boulder and Babzooka fire, trigger mid-air specials, and smash rival
     mirrorMode: true,
     enabledMaps: ['pagoda'],
     forceRollingBoulders: false,
+    worldSeed: 'BOULDER-TEST-1',
+    landscapeFeatureOverride: 'open_meadow',
+    powerUpsMode: 'off',
   });
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
@@ -1255,15 +1300,18 @@ test('each neighbor is strictly locked to their own signature weapon with no wea
   for (let i = 0; i < 6000; i++) {
     sim.stepFixed();
     const s = sim.getSnapshot();
-    if (s.hud.activeTeam === 'right' && s.hud.phase === 'flying' && s.projectiles.length > 0) {
-      const activeRight = s.hud.rightNeighbors.find((n) => n.id === s.hud.activeNeighborId);
-      assert.ok(activeRight, 'Active right neighbor must exist');
-      assert.equal(
-        s.projectiles[0].weapon,
-        activeRight.signatureWeapon,
-        `AI ${activeRight.name} must fire locked signature weapon ${activeRight.signatureWeapon}, got ${s.projectiles[0].weapon}`
-      );
-      sawRightAiLockedWeapon = true;
+    if (s.hud.activeTeam === 'right' && s.hud.phase === 'flying') {
+      const mainProj = s.projectiles.find((p) => !p.isMini);
+      if (mainProj) {
+        const activeRight = s.hud.rightNeighbors.find((n) => n.id === s.hud.activeNeighborId);
+        assert.ok(activeRight, 'Active right neighbor must exist');
+        assert.equal(
+          mainProj.weapon,
+          activeRight.signatureWeapon,
+          `AI ${activeRight.name} must fire locked signature weapon ${activeRight.signatureWeapon}, got ${mainProj.weapon}`
+        );
+        sawRightAiLockedWeapon = true;
+      }
     }
     if (s.hud.turnNumber >= 2 && s.hud.activeTeam === 'left' && s.hud.phase === 'aiming') {
       reachedNextLeftTurn = true;
@@ -2665,4 +2713,32 @@ test('camera zoom & pan pure math clamps zoom cleanly, preserves cursor anchor, 
     baseCy: 780,
   });
   assert.ok(shooterFocus.cx > 1100 && shooterFocus.cx < 1600, 'Shooter focus should frame shooter biased slightly toward street');
+});
+
+test('slingshot validation rejects NaN/Infinity/invalid weapons, screen-space pull is zoom-invariant, and double-KO tiebreaker uses integrity', () => {
+  assert.equal(computeSlingshotVelocity({ x: Number.NaN, y: 80 }, 'cannon').valid, false);
+  assert.equal(computeSlingshotVelocity({ x: 80, y: Number.POSITIVE_INFINITY }, 'cannon').valid, false);
+  assert.equal(computeSlingshotVelocity({ x: -120, y: 80 }, 'bogus_weapon' as never).valid, false);
+
+  const zeroPull = computeScreenSpaceSlingshotPull({ x: 400, y: 300 }, { x: 400, y: 300 }, 160);
+  assert.deepEqual(zeroPull, { x: 0, y: 0 });
+  const halfPull = computeScreenSpaceSlingshotPull({ x: 400, y: 300 }, { x: 320, y: 300 }, 160);
+  assert.ok(Math.abs(halfPull.x - -MAX_PULL_DISTANCE * 0.5) < 1e-6);
+  const clampedPull = computeScreenSpaceSlingshotPull({ x: 400, y: 300 }, { x: 0, y: 300 }, 160);
+  assert.ok(Math.abs(Math.hypot(clampedPull.x, clampedPull.y) - MAX_PULL_DISTANCE) < 1e-6);
+
+  const allDead = [
+    { team: 'left' as const, alive: false },
+    { team: 'right' as const, alive: false },
+  ];
+  assert.equal(
+    evaluateVictory(allDead, { leftIntegrityPct: 40, rightIntegrityPct: 75, activeTeam: 'left' }),
+    'right',
+    'Double-KO tiebreaker must award victory to team with higher house integrity'
+  );
+  assert.equal(
+    evaluateVictory(allDead, { leftIntegrityPct: 60, rightIntegrityPct: 60, activeTeam: 'left' }),
+    'right',
+    'Tied integrity double-KO tiebreaker must favor non-active defender'
+  );
 });

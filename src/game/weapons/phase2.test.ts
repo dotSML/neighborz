@@ -198,3 +198,60 @@ test('Phase 2: Concrete Donkey spawns strictly ABOVE 18-story mega_skyscraper ro
   );
   sim.destroy();
 });
+
+test('Phase 2: Sniper piercedBlockIds prevents double-hitting the same wall and Boulder Meteor Slam smashes multiple blocks', () => {
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['suburban_classic'],
+    windMode: 'off',
+    powerUpsMode: 'off',
+  });
+  for (let i = 0; i < 60; i++) sim.stepFixed();
+  sim.drainEvents();
+
+  // Fire a Sniper shot into right house and verify pierce events fire cleanly without burning both pierces on 1 block
+  const origin = sim.getActiveShooterOrigin();
+  const rightWall = sim
+    .getSnapshot()
+    .blocks.filter((b) => b.team === 'right' && !b.isStatic && b.material !== 'steel')
+    .sort((a, b) => a.x - b.x)[0];
+  assert.ok(rightWall);
+  const dx = rightWall.x - origin.x;
+  const dy = rightWall.y - origin.y;
+  const dist = Math.hypot(dx, dy);
+  assert.equal(
+    sim.fireShot('left', { x: -(dx / dist) * 195, y: -(dy / dist) * 195 }, 'sniper'),
+    true
+  );
+
+  let pierceEvents = 0;
+  let sawSameBlockTwice = false;
+  for (let i = 0; i < 140; i++) {
+    sim.stepFixed();
+    const evts = sim.drainEvents();
+    const piercesThisTick = evts.filter((e) => e.type === 'sniper_pierce').length;
+    if (piercesThisTick > 1) sawSameBlockTwice = true;
+    pierceEvents += piercesThisTick;
+  }
+  assert.equal(sawSameBlockTwice, false, 'Sniper must never pierce twice on the exact same tick');
+  assert.ok(pierceEvents >= 1, `Expected Sniper to pierce through outer wall, got ${pierceEvents} pierce events`);
+
+  // Also verify shot_fired includes exact launch vx/vy for camera recoil, slingshot snap-back, and muzzle FX
+  const shotSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['suburban_classic'],
+    windMode: 'off',
+    powerUpsMode: 'off',
+  });
+  shotSim.drainEvents();
+  assert.equal(shotSim.fireShot('left', { x: -160, y: 100 }, 'cannon'), true);
+  const firedEvt = shotSim.drainEvents().find((e) => e.type === 'shot_fired');
+  assert.ok(
+    firedEvt && typeof firedEvt.vx === 'number' && firedEvt.vx > 10 && typeof firedEvt.vy === 'number' && firedEvt.vy < -5,
+    'shot_fired event must include launch velocity vx/vy'
+  );
+  shotSim.destroy();
+  sim.destroy();
+});

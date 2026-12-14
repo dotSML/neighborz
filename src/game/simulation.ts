@@ -1,4 +1,6 @@
 import Matter from 'matter-js';
+import { planSmartAiShot, shouldAiTriggerMidFlightAbility, type AiShotPlan } from './ai/aiSolver.ts';
+import { computePartyAwards } from './awards.ts';
 import {
   FIXED_DT,
   GRAVITY_Y,
@@ -13,10 +15,47 @@ import {
   WEAPONS,
   WORLD_WIDTH,
 } from './constants.ts';
-import { getHouseBlueprint, getHouseMapSpec, getNeighborBlueprints, HOUSE_MAP_ORDER } from './houseBlueprints.ts';
-import { buildLandscapeFeatureBlocks, createSeededRng } from './proceduralWorld.ts';
 import {
-  ANOMALY_CATALOG,
+  CLASSIC_PARTY_MAP_IDS,
+  getHouseBlueprint,
+  getHouseMapSpec,
+  getNeighborBlueprints,
+  HOUSE_MAP_ORDER,
+} from './houseBlueprints.ts';
+import { pickNeutralStructure } from './maps/neutralStructures.ts';
+import {
+  getBlockInitialHp,
+  getMaterialBlastForceScale,
+  isStructuralMaterial,
+  PROP_OVERRIDES,
+} from './physics/materials.ts';
+import {
+  COUCH_BOUNCE,
+  computeCouchBounceVelocity,
+  GAS_GRILL_BLAST,
+  isElectricProp,
+  shouldRicochetOffSteel,
+  TV_SHORT_CIRCUIT,
+} from './physics/props.ts';
+import {
+  canFireInPhase,
+  canTriggerAbilityInPhase,
+  DEFAULT_SETTLE_HARD_TIMEOUT,
+  DEFAULT_SETTLE_MIN_SECONDS,
+  evaluateSettleStep,
+  pickNextRoundRobinNeighbor,
+} from './physics/turnState.ts';
+import {
+  computeGustShiftWind,
+  computeTrampolineDeflection,
+  computeWindForMode,
+  createTrampolineShield,
+  pickCratePowerUp,
+  POWERUP_META,
+  stepTrampolineShield,
+} from './powerups.ts';
+import { buildLandscapeFeatureBlocks, createSeededRng, normalizeWorldSeed } from './proceduralWorld.ts';
+import {
   SURPRISE_REWARD_META,
   calculateExplosionEffect,
   calculateImpactDamage,
@@ -24,7 +63,6 @@ import {
   calculateNeighborPinCrushDamage,
   closestPointOnOBB,
   computeAerodynamicAngularVelocity,
-  computeAiPull,
   computeBeamFracture,
   computeBlastOcclusionFactor,
   computeBumperBounce,
@@ -38,15 +76,16 @@ import {
   generateArenaGadgets,
   generateMysteryBoxLayout,
   getCatacowBounceBlast,
-  nextWindValue,
   pickNeighborhoodAnomaly,
   raycastSegmentAgainstOBB,
   resolveMatchWorldConfig,
   sanitizeEnabledMaps,
+  wrapAngleRad,
   type BlastOccluder,
 } from './rules.ts';
 import type {
   ActiveAnomalyState,
+  AiDifficulty,
   AimPreview,
   AnomalyKind,
   ArenaGadgetState,
@@ -56,12 +95,15 @@ import type {
   DebrisState,
   HatStyle,
   HouseMapId,
+  HouseMapSpec,
   HudSnapshot,
   LandscapeFeatureId,
   MatchStats,
-  MysteryBoxRewardKind,
   MysteryBoxState,
   NeighborState,
+  NeutralStructureId,
+  PowerUpKind,
+  PowerUpsMode,
   ProjectileState,
   PropKind,
   ShockwaveState,
@@ -69,13 +111,29 @@ import type {
   SkySurpriseState,
   TeamId,
   TemplateMapId,
+  TrampolineShieldState,
+  TurnOrderMode,
   TurnPhase,
   Vec2,
   WeaponId,
+  WindMode,
   WorldBiomeId,
   WorldMode,
   WorldSnapshot,
 } from './types.ts';
+import {
+  computeBoomerangWhipVelocity,
+  computeFireworkSteerHeading,
+  computeFuseTickInterval,
+  computeMagnetPullForce,
+  computeMoleDiveVelocity,
+  computeSkyDropAltitude,
+  getWeaponAbilityCharges,
+  MAGNET_VORTEX_DURATION,
+  MAGNET_VORTEX_RADIUS,
+  MOLE_BURROW_LAYERS,
+  weaponHasMidFlightAbility,
+} from './weapons/behaviors.ts';
 
 const CAT_GROUND = 0x0001;
 const CAT_LEFT_HOUSE = 0x0002;
@@ -92,10 +150,12 @@ interface BlockEntity {
   propKind?: PropKind;
   isStatic?: boolean;
   isLandscape?: boolean;
+  isNeutral?: boolean;
   w: number;
   h: number;
   hp: number;
   maxHp: number;
+  hitFlash: number;
   fractured?: boolean;
   fractureDepth: number;
   fractureSide?: 'start' | 'end';
@@ -105,6 +165,8 @@ interface BlockEntity {
   restY: number;
   wasDisturbed?: boolean;
   tntFuse?: number;
+  grillFuse?: number;
+  tvZapped?: boolean;
   boilerFuse?: number;
   boilerLaunching?: boolean;
   boilerFlightTime?: number;
@@ -179,6 +241,7 @@ interface NeighborEntity {
   maxHp: number;
   shieldHp: number;
   alive: boolean;
+  corpseRemoved: boolean;
   koTimer: number;
   hitFlash: number;
   impactDmgCooldown: number;
@@ -204,7 +267,14 @@ interface ProjectileEntity {
   armedToExplode: boolean;
   sniperPiercesLeft?: number;
   boulderSmashesLeft?: number;
-  variant?: 'flare' | 'donkey' | 'singing' | 'mini';
+  moleDigsLeft?: number;
+  piercedBlockIds?: Set<string>;
+  ccdHitTick?: number;
+  fuseTickAccum?: number;
+  steerAngle?: number;
+  vortexTimer?: number;
+  vortexPulseAccum?: number;
+  variant?: 'flare' | 'donkey' | 'singing' | 'mini' | 'returning' | 'vortex';
   donkeyTargetX?: number;
   donkeySmashes?: number;
   smashCooldown?: number;
@@ -231,12 +301,28 @@ export interface SimulationConfig {
   leftMapOverride?: HouseMapId;
   rightMapOverride?: HouseMapId;
   landscapeFeatureOverride?: LandscapeFeatureId;
+  neutralStructureOverride?: NeutralStructureId | null;
   forceRollingBoulders?: boolean;
+  strictWeaponLock?: boolean;
+  powerUpsMode?: PowerUpsMode;
+  windMode?: WindMode;
+  suddenDeathTurn?: number;
+  turnTimeLimit?: number;
+  teamSizeLeft?: number;
+  teamSizeRight?: number;
+  turnOrder?: TurnOrderMode;
+  bonusWeapons?: boolean;
+  magnetBombEnabled?: boolean;
+  aiDifficulty?: AiDifficulty;
 }
 
 export class NeighborhoodSimulation {
   private engine: Matter.Engine;
   private world: Matter.World;
+  private collisionStartHandler: ((event: Matter.IEventCollision<Matter.Engine>) => void) | null = null;
+  private collisionActiveHandler: ((event: Matter.IEventCollision<Matter.Engine>) => void) | null = null;
+  private destroyed = false;
+
   private blocks = new Map<string, BlockEntity>();
   private debris: DebrisEntity[] = [];
   private joints: StructuralJoint[] = [];
@@ -247,11 +333,14 @@ export class NeighborhoodSimulation {
   private arenaGadgets: ArenaGadgetState[] = [];
   private skySurprises: SkySurpriseState[] = [];
   private skyBaseY = new Map<string, number>();
+  private trampolineShields: TrampolineShieldState[] = [];
   private activeAnomaly: ActiveAnomalyState | null = null;
   private lastAnomalyKind: AnomalyKind | null = null;
-  private pendingSuperWeapon: Record<TeamId, WeaponId | null> = { left: null, right: null };
+  private pendingSuperWeaponQueue: Record<TeamId, WeaponId[]> = { left: [], right: [] };
+  private overchargeTeam: Record<TeamId, boolean> = { left: false, right: false };
   private matchRng: () => number = Math.random;
   private landscapeClearY = 0;
+  private neutralStructureId: NeutralStructureId | null = null;
   private projGadgetCooldown = new Map<string, number>();
   private projJetstreamCooldown = new Map<string, number>();
   private bodyLookup = new Map<
@@ -260,31 +349,47 @@ export class NeighborhoodSimulation {
   >();
   private jointSnapEventsThisStep = 0;
   private impactClackEventsThisStep = 0;
+  private structureVersion = 1;
 
   private tick = 0;
   private simTime = 0;
   private settleGrace = 0.85; // Ignore tiny spawn-settle collisions for first 0.85s
   private turnNumber = 1;
   private activeTeam: TeamId = 'left';
-  private teamShooterCursor: Record<TeamId, number> = { left: 0, right: 0 };
+  private lastShooterIndex: Record<TeamId, number | null> = { left: null, right: null };
   private activeNeighborId = '';
   private phase: TurnPhase = 'aiming';
   private wind = 1.6;
+  private windMode: WindMode = 'chaotic';
+  private powerUpsMode: PowerUpsMode = 'chaotic';
+  private turnOrder: TurnOrderMode = 'fixed';
+  private turnTimeLimit = TURN_TIME_LIMIT;
+  private suddenDeathTurn = 0;
+  private suddenDeathActive = false;
+  private suddenDeathLevel = 0;
+  private aiDifficulty: AiDifficulty = 'normal';
   private turnTimer = TURN_TIME_LIMIT;
   private settleTimer = 0;
   private settleElapsed = 0;
   private aiThinkTimer = 0;
   private aiPlannedPull: Vec2 | null = null;
+  private aiShotPlan: AiShotPlan | null = null;
   private aiPlannedWeapon: WeaponId = 'cow';
   private selectedWeapon: WeaponId = 'cow';
   private bannerText: string | null = null;
   private bannerTimer = 0;
   private aimPreview: AimPreview | null = null;
+  private lastShotPull: Partial<Record<TeamId, { origin: Vec2; pull: Vec2; weapon: WeaponId } | null>> = {
+    left: null,
+    right: null,
+  };
 
   private leftMapId: HouseMapId = 'treehouse';
   private rightMapId: HouseMapId = 'galleon';
   private leftProceduralSeed: string | null = null;
   private rightProceduralSeed: string | null = null;
+  private leftMapSpec: HouseMapSpec = getHouseMapSpec('treehouse');
+  private rightMapSpec: HouseMapSpec = getHouseMapSpec('galleon');
   private worldMode: WorldMode = 'templates';
   private activeWorldSeed: string | null = null;
   private biomeId: WorldBiomeId = 'suburban';
@@ -296,8 +401,15 @@ export class NeighborhoodSimulation {
   private initialHouseHp: Record<TeamId, number> = { left: 1, right: 1 };
   private shotsFired: Record<TeamId, number> = { left: 0, right: 0 };
   private shotsHit: Record<TeamId, number> = { left: 0, right: 0 };
+  private selfDamage: Record<TeamId, number> = { left: 0, right: 0 };
+  private cratesBroken: Record<TeamId, number> = { left: 0, right: 0 };
+  private sniperHits: Record<TeamId, number> = { left: 0, right: 0 };
+  private directHits: Record<TeamId, number> = { left: 0, right: 0 };
+  private turnKoCount = 0;
+  private turnBlocksBroken = 0;
+  private turnComboAnnounced = false;
   private currentTurnScoredHit = false;
-  private extraTurnTeam: TeamId | null = null;
+  private extraTurnCount: Record<TeamId, number> = { left: 0, right: 0 };
   private matchStats: MatchStats | null = null;
   private nextEntityUid = 1;
 
@@ -320,6 +432,68 @@ export class NeighborhoodSimulation {
     this.resetWorld(config);
   }
 
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.collisionStartHandler) {
+      Matter.Events.off(this.engine, 'collisionStart', this.collisionStartHandler);
+      this.collisionStartHandler = null;
+    }
+    if (this.collisionActiveHandler) {
+      Matter.Events.off(this.engine, 'collisionActive', this.collisionActiveHandler);
+      this.collisionActiveHandler = null;
+    }
+    Matter.World.clear(this.world, false);
+    Matter.Engine.clear(this.engine);
+    this.blocks.clear();
+    this.debris = [];
+    this.joints = [];
+    this.neighbors.clear();
+    this.projectiles.clear();
+    this.shockwaves = [];
+    this.mysteryBoxes.clear();
+    this.arenaGadgets = [];
+    this.skySurprises = [];
+    this.skyBaseY.clear();
+    this.trampolineShields = [];
+    this.projGadgetCooldown.clear();
+    this.projJetstreamCooldown.clear();
+    this.bodyLookup.clear();
+    this.prevPos.clear();
+    this.pendingEvents = [];
+  }
+
+  private getPendingSuperWeapon(team: TeamId): WeaponId | null {
+    const q = this.pendingSuperWeaponQueue[team];
+    return q.length > 0 ? q[0] : null;
+  }
+
+  private enqueueSuperWeapon(team: TeamId, wmd: WeaponId): void {
+    this.pendingSuperWeaponQueue[team].push(wmd);
+    if (this.ammo[team][wmd] >= 0) {
+      this.ammo[team][wmd] = Math.max(this.pendingSuperWeaponQueue[team].filter((w) => w === wmd).length, this.ammo[team][wmd]);
+    }
+  }
+
+  private consumePendingSuperWeapon(team: TeamId, weapon: WeaponId): void {
+    const q = this.pendingSuperWeaponQueue[team];
+    const idx = q.indexOf(weapon);
+    if (idx !== -1) {
+      q.splice(idx, 1);
+    }
+  }
+
+  private getMinStructureTopY(): number {
+    let minTopY = GROUND_Y - 120;
+    for (const blk of this.blocks.values()) {
+      const topY = blk.body.position.y - blk.h * 0.5;
+      if (topY < minTopY) {
+        minTopY = topY;
+      }
+    }
+    return minTopY;
+  }
+
   private createInitialAmmo(): Record<TeamId, Record<WeaponId, number>> {
     const make = (): Record<WeaponId, number> => {
       const rec = {} as Record<WeaponId, number>;
@@ -332,6 +506,10 @@ export class NeighborhoodSimulation {
   }
 
   public resetWorld(config?: Partial<SimulationConfig>): void {
+    if (this.destroyed) {
+      this.destroyed = false;
+      this.setupCollisionHandler();
+    }
     if (config) {
       this.config = {
         ...this.config,
@@ -339,11 +517,24 @@ export class NeighborhoodSimulation {
         aiTeams: config.aiTeams ? { ...config.aiTeams } : { ...this.config.aiTeams },
         leftMapOverride: config.leftMapOverride,
         rightMapOverride: config.rightMapOverride,
+        landscapeFeatureOverride: config.landscapeFeatureOverride,
+        neutralStructureOverride: config.neutralStructureOverride,
+        forceRollingBoulders: config.forceRollingBoulders,
       };
     }
 
     this.mirrorMode = Boolean(this.config.mirrorMode);
     this.enabledMaps = sanitizeEnabledMaps(this.config.enabledMaps);
+    this.windMode = this.config.windMode ?? 'chaotic';
+    this.powerUpsMode = this.config.powerUpsMode ?? 'chaotic';
+    this.turnOrder = this.config.turnOrder ?? 'fixed';
+    this.turnTimeLimit = this.config.turnTimeLimit ?? TURN_TIME_LIMIT;
+    this.suddenDeathTurn = this.config.suddenDeathTurn ?? 0;
+    this.aiDifficulty = this.config.aiDifficulty ?? 'normal';
+
+    const explicitSeed = normalizeWorldSeed(this.config.worldSeed);
+    const configRand = explicitSeed ? createSeededRng(`world::${explicitSeed}`) : Math.random;
+
     const resolved = resolveMatchWorldConfig({
       worldMode: this.config.worldMode ?? 'templates',
       worldSeed: this.config.worldSeed,
@@ -351,19 +542,25 @@ export class NeighborhoodSimulation {
       enabledMaps: this.enabledMaps,
       leftMapOverride: this.config.leftMapOverride,
       rightMapOverride: this.config.rightMapOverride,
-      landscapeFeatureOverride: this.config.landscapeFeatureOverride,
+      landscapeFeatureOverride: this.config.neutralStructureOverride
+        ? 'open_meadow'
+        : this.config.landscapeFeatureOverride,
+      rand: configRand,
     });
     this.worldMode = resolved.worldMode;
     this.activeWorldSeed = resolved.worldSeed;
     this.biomeId = resolved.biomeId;
-    this.landscapeFeature = resolved.landscapeFeature;
+    this.landscapeFeature = this.config.neutralStructureOverride ? 'open_meadow' : resolved.landscapeFeature;
     this.leftMapId = resolved.leftMapId;
     this.rightMapId = resolved.rightMapId;
     this.leftProceduralSeed = resolved.leftProceduralSeed;
     this.rightProceduralSeed = resolved.rightProceduralSeed;
+    this.leftMapSpec = getHouseMapSpec(this.leftMapId, this.leftProceduralSeed, 'left');
+    this.rightMapSpec = getHouseMapSpec(this.rightMapId, this.rightProceduralSeed, 'left');
 
-    const matchRng = this.activeWorldSeed
-      ? createSeededRng(`match::${this.activeWorldSeed}`)
+    const effectiveRngSeed = resolved.worldSeed || explicitSeed;
+    const matchRng = effectiveRngSeed
+      ? createSeededRng(`match::${effectiveRngSeed}`)
       : Math.random;
 
     Matter.World.clear(this.world, false);
@@ -378,34 +575,55 @@ export class NeighborhoodSimulation {
     this.arenaGadgets = [];
     this.skySurprises = [];
     this.skyBaseY.clear();
+    this.trampolineShields = [];
     this.activeAnomaly = null;
     this.lastAnomalyKind = null;
-    this.pendingSuperWeapon = { left: null, right: null };
+    this.pendingSuperWeaponQueue = { left: [], right: [] };
+    this.overchargeTeam = { left: false, right: false };
     this.matchRng = matchRng;
     this.landscapeClearY = 0;
+    this.neutralStructureId = null;
     this.projGadgetCooldown.clear();
     this.projJetstreamCooldown.clear();
     this.bodyLookup.clear();
     this.prevPos.clear();
     this.pendingEvents = [];
+    this.structureVersion = 1;
 
     this.tick = 0;
     this.simTime = 0;
     this.settleGrace = 0.95;
     this.turnNumber = 1;
     this.activeTeam = 'left';
-    this.teamShooterCursor = { left: 0, right: 0 };
-    this.wind = Math.round(((matchRng() * 2 - 1) * 3.5) * 10) / 10;
-    this.turnTimer = TURN_TIME_LIMIT;
+    this.lastShooterIndex = { left: null, right: null };
+    this.wind =
+      this.windMode === 'off'
+        ? 0
+        : this.windMode === 'gentle'
+          ? Math.round((matchRng() * 2 - 1) * 2.5 * 10) / 10
+          : Math.round((matchRng() * 2 - 1) * 3.5 * 10) / 10;
+    this.turnTimer = this.turnTimeLimit;
     this.settleTimer = 0;
+    this.settleElapsed = 0;
+    this.suddenDeathActive = false;
+    this.suddenDeathLevel = 0;
     this.aiThinkTimer = 0;
     this.aiPlannedPull = null;
+    this.aiShotPlan = null;
     this.aimPreview = null;
+    this.lastShotPull = { left: null, right: null };
     this.matchStats = null;
     this.shotsFired = { left: 0, right: 0 };
     this.shotsHit = { left: 0, right: 0 };
+    this.selfDamage = { left: 0, right: 0 };
+    this.cratesBroken = { left: 0, right: 0 };
+    this.sniperHits = { left: 0, right: 0 };
+    this.directHits = { left: 0, right: 0 };
+    this.turnKoCount = 0;
+    this.turnBlocksBroken = 0;
+    this.turnComboAnnounced = false;
     this.currentTurnScoredHit = false;
-    this.extraTurnTeam = null;
+    this.extraTurnCount = { left: 0, right: 0 };
     this.ammo = this.createInitialAmmo();
 
     // Ground & World side bounds
@@ -419,7 +637,7 @@ export class NeighborhoodSimulation {
     Matter.Composite.add(this.world, ground);
     this.bodyLookup.set(ground.id, { kind: 'ground', id: 'ground' });
 
-    // Spawn both colossal 6-story houses & 6-member families (sometimes with perched Giant Rolling Boulders!)
+    // Spawn both houses & families (optionally with perched Giant Rolling Boulders!)
     const leftTemplateBoulder =
       this.config.forceRollingBoulders !== undefined ? this.config.forceRollingBoulders : matchRng() < 0.65;
     const rightTemplateBoulder =
@@ -431,25 +649,41 @@ export class NeighborhoodSimulation {
     this.spawnHouse('left', LEFT_HOUSE_X, this.leftMapId, this.leftProceduralSeed, leftTemplateBoulder);
     this.spawnHouse('right', RIGHT_HOUSE_X, this.rightMapId, this.rightProceduralSeed, rightTemplateBoulder);
 
-    // Spawn natural center-valley landscape features (mountains, canyon bridges, volcanoes, glaciers, giant redwoods, floating rock isles!)
+    // Spawn natural center-valley landscape features (mountains, canyon bridges, volcanoes, glaciers, redwoods, floating rock isles!)
     const landscapeClearY = this.spawnLandscapeFeature();
-    this.landscapeClearY = landscapeClearY;
 
-    // Spawn stationary Mystery Boxes ONCE at match start in a fresh varied street formation
-    // (fixed once spawned: zero movement/bobbing, automatically cleared above natural valley terrain)
-    if (!this.config.ambientPreview) {
-      const { boxes } = generateMysteryBoxLayout(matchRng, undefined, landscapeClearY);
+    // Spawn Destructible Neutral Center Structure (C2 non-overlap guard: ONLY on open_meadow when enabled!)
+    let neutralClearY = 0;
+    const isClassicPair =
+      CLASSIC_PARTY_MAP_IDS.includes(this.leftMapId as TemplateMapId) &&
+      CLASSIC_PARTY_MAP_IDS.includes(this.rightMapId as TemplateMapId);
+    const wantsNeutralStructure =
+      !this.config.ambientPreview &&
+      this.powerUpsMode !== 'off' &&
+      this.landscapeFeature === 'open_meadow' &&
+      (Boolean(this.config.neutralStructureOverride) ||
+        this.powerUpsMode === 'standard' ||
+        isClassicPair);
+    if (wantsNeutralStructure) {
+      neutralClearY = this.spawnNeutralStructure();
+    }
+
+    const effectiveClearY = Math.min(landscapeClearY, neutralClearY);
+    this.landscapeClearY = effectiveClearY;
+
+    // Spawn stationary Mystery Boxes, Arena Gadgets & Sky Surprises respecting powerUpsMode
+    if (!this.config.ambientPreview && this.powerUpsMode !== 'off') {
+      const { boxes } = generateMysteryBoxLayout(matchRng, undefined, effectiveClearY);
       for (const box of boxes) {
         this.mysteryBoxes.set(box.id, box);
       }
 
-      // Interactive mid-valley Arena Gadgets (linked warp portals, ricochet bumpers, jetstream wind tunnels!)
-      this.arenaGadgets = generateArenaGadgets(matchRng, landscapeClearY, boxes);
-
-      // Initial drifting Hot-Air Mystery Balloon carrying wild W.M.D. & team surprise rewards!
-      const initBalloon = createSkySurprise(matchRng, `sky_${this.nextEntityUid++}`, 'balloon', landscapeClearY);
-      this.skySurprises.push(initBalloon);
-      this.skyBaseY.set(initBalloon.id, initBalloon.y);
+      if (this.powerUpsMode === 'chaotic') {
+        this.arenaGadgets = generateArenaGadgets(matchRng, effectiveClearY, boxes);
+        const initBalloon = createSkySurprise(matchRng, `sky_${this.nextEntityUid++}`, 'balloon', effectiveClearY);
+        this.skySurprises.push(initBalloon);
+        this.skyBaseY.set(initBalloon.id, initBalloon.y);
+      }
     }
 
     // Record baseline house integrity HP
@@ -482,6 +716,7 @@ export class NeighborhoodSimulation {
 
     for (const bp of blocks) {
       const mat = MATERIAL_PROPS[bp.material];
+      const propOvr = bp.propKind ? PROP_OVERRIDES[bp.propKind] : undefined;
       const id = `blk_land_${this.nextEntityUid++}`;
       const isRollingBoulder = bp.propKind === 'rolling_boulder';
       const isStaticTerrain = bp.isStatic === true;
@@ -497,10 +732,10 @@ export class NeighborhoodSimulation {
           })
         : Matter.Bodies.rectangle(centerX + bp.x, GROUND_Y + bp.y, bp.w, bp.h, {
             isStatic: isStaticTerrain,
-            density: mat.density,
-            friction: isStaticTerrain ? 1.0 : mat.friction,
+            density: propOvr?.density ?? mat.density,
+            friction: isStaticTerrain ? 1.0 : (propOvr?.friction ?? mat.friction),
             frictionStatic: 1.0,
-            restitution: isStaticTerrain ? 0.1 : mat.restitution,
+            restitution: isStaticTerrain ? 0.1 : (propOvr?.restitution ?? mat.restitution),
             frictionAir: 0.01,
             angle: bp.angle ?? 0,
             chamfer: { radius: isStaticTerrain ? 6 : 2 },
@@ -508,7 +743,7 @@ export class NeighborhoodSimulation {
             label: id,
           });
       Matter.Composite.add(this.world, body);
-      const blockHp = isStaticTerrain ? 99999 : bp.propKind === 'tnt' ? 28 : isRollingBoulder ? 460 : mat.hp;
+      const blockHp = getBlockInitialHp(bp.material, bp.propKind, isStaticTerrain);
       const entity: BlockEntity = {
         id,
         team: 'left',
@@ -517,10 +752,12 @@ export class NeighborhoodSimulation {
         propKind: bp.propKind,
         isStatic: isStaticTerrain ? true : undefined,
         isLandscape: true,
+        isNeutral: true,
         w: bp.w,
         h: bp.h,
         hp: blockHp,
         maxHp: blockHp,
+        hitFlash: 0,
         fractureDepth: 0,
         stress: 0,
         fatigue: 0,
@@ -544,7 +781,7 @@ export class NeighborhoodSimulation {
       }
     }
 
-    // Anchor dynamic natural terrain pieces (e.g. glacier spires, canyon bridge, redwood upper trunk) cleanly onto static rock bases!
+    // Anchor dynamic natural terrain pieces cleanly onto static rock bases using tuned masonry stiffness!
     for (const dyn of spawnedDynamic) {
       const bottomY = dyn.body.position.y + dyn.h * 0.5;
       for (const st of spawnedStatic) {
@@ -559,16 +796,132 @@ export class NeighborhoodSimulation {
             localA: { x: 0, y: dyn.h * 0.5 },
             localB: { x: dyn.body.position.x, y: topY },
             restAngleDiff: 0,
-            maxStretch: 34,
-            maxAngle: 0.42,
-            stiffness: 0.36,
-            angularStiffness: 0.3,
+            maxStretch: 13.0,
+            maxAngle: 0.36,
+            stiffness: 0.0011,
+            angularStiffness: 0.068,
           });
           break;
         }
       }
     }
     return minClearY;
+  }
+
+  private spawnNeutralStructure(): number {
+    const spec = pickNeutralStructure(this.matchRng, this.config.neutralStructureOverride);
+    this.neutralStructureId = spec.id;
+    const centerX = WORLD_WIDTH / 2;
+    const spawnedStructural: BlockEntity[] = [];
+
+    for (const bp of spec.blocks) {
+      const mat = MATERIAL_PROPS[bp.material];
+      const propOvr = bp.propKind ? PROP_OVERRIDES[bp.propKind] : undefined;
+      const id = `blk_neut_${this.nextEntityUid++}`;
+      const isStaticPlatform = bp.isStatic === true;
+      const isGroundAnchor =
+        !isStaticPlatform &&
+        bp.y + bp.h * 0.5 >= -14 &&
+        bp.propKind === undefined &&
+        isStructuralMaterial(bp.material);
+      const body = Matter.Bodies.rectangle(centerX + bp.x, GROUND_Y + bp.y, bp.w, bp.h, {
+        isStatic: isStaticPlatform,
+        density: propOvr?.density ?? mat.density,
+        friction: isGroundAnchor || isStaticPlatform ? 1.0 : (propOvr?.friction ?? mat.friction),
+        frictionStatic: 1.0,
+        restitution: isStaticPlatform ? 0.08 : (propOvr?.restitution ?? mat.restitution),
+        frictionAir: 0.01,
+        angle: bp.angle ?? 0,
+        chamfer: { radius: 2 },
+        collisionFilter: { category: CAT_GROUND, mask: CAT_ALL },
+        label: id,
+      });
+      Matter.Composite.add(this.world, body);
+      const blockHp = getBlockInitialHp(bp.material, bp.propKind, isStaticPlatform);
+      const entity: BlockEntity = {
+        id,
+        team: 'left',
+        material: bp.material,
+        style: bp.style,
+        propKind: bp.propKind,
+        isStatic: isStaticPlatform ? true : undefined,
+        isNeutral: true,
+        w: bp.w,
+        h: bp.h,
+        hp: blockHp,
+        maxHp: blockHp,
+        hitFlash: 0,
+        fractureDepth: 0,
+        stress: 0,
+        fatigue: 0,
+        restX: centerX + bp.x,
+        restY: GROUND_Y + bp.y,
+        body,
+      };
+      this.blocks.set(id, entity);
+      this.bodyLookup.set(body.id, { kind: 'block', id });
+      if (!isStaticPlatform && isStructuralMaterial(bp.material)) {
+        spawnedStructural.push(entity);
+      }
+    }
+
+    // Anchor ground-level columns & weld structural seams for rock-solid idle stability!
+    for (const blk of spawnedStructural) {
+      const bottomY = blk.body.position.y + blk.h * 0.5;
+      if (Math.abs(bottomY - GROUND_Y) <= 5) {
+        const isMasonry = blk.material === 'brick' || blk.material === 'steel';
+        const anchorWorldX = blk.body.position.x;
+        this.joints.push({
+          id: `jnt_${this.nextEntityUid++}`,
+          blockAId: blk.id,
+          blockBId: '__ground__',
+          localA: this.worldToBodyLocal(blk.body, anchorWorldX, GROUND_Y),
+          localB: { x: anchorWorldX, y: GROUND_Y },
+          restAngleDiff: this.normalizeAngle(-blk.body.angle),
+          maxStretch: isMasonry ? 13.0 : 10.5,
+          maxAngle: isMasonry ? 0.36 : 0.42,
+          stiffness: isMasonry ? 0.0011 : 0.00088,
+          angularStiffness: isMasonry ? 0.068 : 0.054,
+        });
+      }
+    }
+    for (let i = 0; i < spawnedStructural.length; i++) {
+      const a = spawnedStructural[i];
+      for (let j = i + 1; j < spawnedStructural.length; j++) {
+        const b = spawnedStructural[j];
+        const maxReach = (a.w + a.h + b.w + b.h) * 0.52;
+        if (
+          Math.abs(a.body.position.x - b.body.position.x) > maxReach ||
+          Math.abs(a.body.position.y - b.body.position.y) > maxReach
+        ) {
+          continue;
+        }
+        const ptA = closestPointOnOBB(b.body.position, a.body.position, a.w, a.h, a.body.angle);
+        const ptB = closestPointOnOBB(ptA, b.body.position, b.w, b.h, b.body.angle);
+        const ptA2 = closestPointOnOBB(ptB, a.body.position, a.w, a.h, a.body.angle);
+        if (Math.hypot(ptB.x - ptA2.x, ptB.y - ptA2.y) <= 3.5) {
+          const seamX = (ptA2.x + ptB.x) * 0.5;
+          const seamY = (ptA2.y + ptB.y) * 0.5;
+          const isMasonry =
+            a.material === 'brick' || b.material === 'brick' || a.material === 'steel' || b.material === 'steel';
+          const isRoof = a.material === 'roof' || b.material === 'roof';
+          this.joints.push({
+            id: `jnt_${this.nextEntityUid++}`,
+            blockAId: a.id,
+            blockBId: b.id,
+            localA: this.worldToBodyLocal(a.body, seamX, seamY),
+            localB: this.worldToBodyLocal(b.body, seamX, seamY),
+            restAngleDiff: this.normalizeAngle(b.body.angle - a.body.angle),
+            maxStretch: isMasonry ? 9.6 : isRoof ? 8.0 : 7.2,
+            maxAngle: isMasonry ? 0.3 : isRoof ? 0.35 : 0.38,
+            stiffness: isMasonry ? 0.00068 : 0.00052,
+            angularStiffness: isMasonry ? 0.048 : 0.036,
+          });
+        }
+      }
+    }
+
+    return spec.minClearY;
   }
 
   private spawnHouse(
@@ -589,6 +942,7 @@ export class NeighborhoodSimulation {
 
     for (const bp of blocks) {
       const mat = MATERIAL_PROPS[bp.material];
+      const propOvr = bp.propKind ? PROP_OVERRIDES[bp.propKind] : undefined;
       const id = `blk_${team}_${this.nextEntityUid++}`;
       const isRollingBoulder = bp.propKind === 'rolling_boulder';
       const isStaticPlatform = bp.isStatic === true;
@@ -596,11 +950,9 @@ export class NeighborhoodSimulation {
         !isStaticPlatform &&
         bp.y + bp.h * 0.5 >= -14 &&
         bp.propKind === undefined &&
-        (bp.material === 'brick' || bp.material === 'wood' || bp.material === 'roof');
+        isStructuralMaterial(bp.material);
       const body = isRollingBoulder
         ? Matter.Bodies.circle(houseX + bp.x, GROUND_Y + bp.y, bp.w * 0.5, {
-            // Starts at calm roof-like rest density so supporting wooden/stone slabs stay 100% motionless;
-            // dynamically shifts to colossal juggernaut density (0.0145) the instant its support breaks!
             density: 0.0036,
             friction: 0.9,
             frictionStatic: 1.0,
@@ -611,10 +963,10 @@ export class NeighborhoodSimulation {
           })
         : Matter.Bodies.rectangle(houseX + bp.x, GROUND_Y + bp.y, bp.w, bp.h, {
             isStatic: isStaticPlatform,
-            density: mat.density,
-            friction: isGroundAnchor || isStaticPlatform ? 1.0 : mat.friction,
+            density: propOvr?.density ?? mat.density,
+            friction: isGroundAnchor || isStaticPlatform ? 1.0 : (propOvr?.friction ?? mat.friction),
             frictionStatic: 1.0,
-            restitution: isStaticPlatform ? 0.08 : mat.restitution,
+            restitution: isStaticPlatform ? 0.08 : (propOvr?.restitution ?? mat.restitution),
             frictionAir: 0.01,
             angle: bp.angle ?? 0,
             chamfer: { radius: isStaticPlatform ? 6 : 2 },
@@ -622,7 +974,7 @@ export class NeighborhoodSimulation {
             label: id,
           });
       Matter.Composite.add(this.world, body);
-      const blockHp = isStaticPlatform ? 99999 : bp.propKind === 'tnt' ? 28 : isRollingBoulder ? 460 : mat.hp;
+      const blockHp = getBlockInitialHp(bp.material, bp.propKind, isStaticPlatform);
       const entity: BlockEntity = {
         id,
         team,
@@ -634,6 +986,7 @@ export class NeighborhoodSimulation {
         h: bp.h,
         hp: blockHp,
         maxHp: blockHp,
+        hitFlash: 0,
         fractureDepth: 0,
         stress: 0,
         fatigue: 0,
@@ -652,7 +1005,7 @@ export class NeighborhoodSimulation {
       this.bodyLookup.set(body.id, { kind: 'block', id });
       if (isStaticPlatform) {
         spawnedStaticPlatforms.push(entity);
-      } else if (bp.material === 'wood' || bp.material === 'brick' || bp.material === 'roof') {
+      } else if (isStructuralMaterial(bp.material)) {
         spawnedStructural.push(entity);
       }
     }
@@ -679,7 +1032,7 @@ export class NeighborhoodSimulation {
         }
       }
       if (anchorSurfaceY !== null) {
-        const isMasonry = blk.material === 'brick';
+        const isMasonry = blk.material === 'brick' || blk.material === 'steel';
         const anchorWorldX = blk.body.position.x;
         const anchorWorldY = anchorSurfaceY;
         this.joints.push({
@@ -689,10 +1042,10 @@ export class NeighborhoodSimulation {
           localA: this.worldToBodyLocal(blk.body, anchorWorldX, anchorWorldY),
           localB: { x: anchorWorldX, y: anchorWorldY },
           restAngleDiff: this.normalizeAngle(-blk.body.angle),
-          maxStretch: isMasonry ? 13.0 : 10.5,
+          maxStretch: blk.material === 'steel' ? 16.0 : isMasonry ? 13.0 : 10.5,
           maxAngle: isMasonry ? 0.36 : 0.42,
-          stiffness: isMasonry ? 0.0011 : 0.00088,
-          angularStiffness: isMasonry ? 0.068 : 0.054,
+          stiffness: blk.material === 'steel' ? 0.0013 : isMasonry ? 0.0011 : 0.00088,
+          angularStiffness: blk.material === 'steel' ? 0.08 : isMasonry ? 0.068 : 0.054,
         });
       }
     }
@@ -716,7 +1069,8 @@ export class NeighborhoodSimulation {
         if (gap <= 3.5) {
           const seamX = (ptA2.x + ptB.x) * 0.5;
           const seamY = (ptA2.y + ptB.y) * 0.5;
-          const isMasonry = a.material === 'brick' || b.material === 'brick';
+          const isSteel = a.material === 'steel' || b.material === 'steel';
+          const isMasonry = a.material === 'brick' || b.material === 'brick' || isSteel;
           const isRoof = a.material === 'roof' || b.material === 'roof';
           this.joints.push({
             id: `jnt_${this.nextEntityUid++}`,
@@ -725,16 +1079,21 @@ export class NeighborhoodSimulation {
             localA: this.worldToBodyLocal(a.body, seamX, seamY),
             localB: this.worldToBodyLocal(b.body, seamX, seamY),
             restAngleDiff: this.normalizeAngle(b.body.angle - a.body.angle),
-            maxStretch: isMasonry ? 9.6 : isRoof ? 8.0 : 7.2,
+            maxStretch: isSteel ? 12.5 : isMasonry ? 9.6 : isRoof ? 8.0 : 7.2,
             maxAngle: isMasonry ? 0.3 : isRoof ? 0.35 : 0.38,
-            stiffness: isMasonry ? 0.00068 : 0.00052,
-            angularStiffness: isMasonry ? 0.048 : 0.036,
+            stiffness: isSteel ? 0.00086 : isMasonry ? 0.00068 : 0.00052,
+            angularStiffness: isSteel ? 0.062 : isMasonry ? 0.048 : 0.036,
           });
         }
       }
     }
 
-    const neighborBps = getNeighborBlueprints(team, mapId, proceduralSeed);
+    const teamSize = team === 'left' ? (this.config.teamSizeLeft ?? 6) : (this.config.teamSizeRight ?? 6);
+    const neighborBps = getNeighborBlueprints(team, mapId, proceduralSeed, {
+      teamSize,
+      bonusWeapons: Boolean(this.config.bonusWeapons),
+      magnetBombEnabled: Boolean(this.config.magnetBombEnabled),
+    });
     const neighborMaxHp = NEIGHBOR_MAX_HP;
     neighborBps.forEach((nbp, idx) => {
       const id = `nbr_${team}_${idx}`;
@@ -765,6 +1124,7 @@ export class NeighborhoodSimulation {
         maxHp: neighborMaxHp,
         shieldHp: 0,
         alive: true,
+        corpseRemoved: false,
         koTimer: 0,
         hitFlash: 0,
         impactDmgCooldown: 0,
@@ -802,24 +1162,26 @@ export class NeighborhoodSimulation {
   }
 
   private normalizeAngle(a: number): number {
-    let r = a;
-    while (r > Math.PI) r -= Math.PI * 2;
-    while (r < -Math.PI) r += Math.PI * 2;
-    return r;
+    return wrapAngleRad(a);
   }
 
   private setupCollisionHandler(): void {
-    Matter.Events.on(this.engine, 'collisionStart', (event) => {
-      if (this.settleGrace > 0 || this.config.ambientPreview) return;
+    this.collisionStartHandler = (event) => {
+      if (this.destroyed || this.config.ambientPreview) return;
 
       for (const pair of event.pairs) {
         const a = this.bodyLookup.get(pair.bodyA.id);
         const b = this.bodyLookup.get(pair.bodyB.id);
         if (!a || !b) continue;
 
-        const rvx = pair.bodyA.velocity.x - pair.bodyB.velocity.x;
-        const rvy = pair.bodyA.velocity.y - pair.bodyB.velocity.y;
-        const relSpeed = Math.hypot(rvx, rvy);
+        const isProjectilePair = a.kind === 'projectile' || b.kind === 'projectile';
+        if (this.settleGrace > 0 && !isProjectilePair) continue;
+
+        // Matter.js 0.20 body.velocity is raw 120Hz (8.33ms) displacement inside collisionStart;
+        // Matter.Body.getVelocity normalizes cleanly to exact 60Hz units!
+        const velA = Matter.Body.getVelocity(pair.bodyA);
+        const velB = Matter.Body.getVelocity(pair.bodyB);
+        const relSpeed = Math.hypot(velA.x - velB.x, velA.y - velB.y);
 
         // Falling/flying rigid-body rubble chunks can smack squishy neighbors!
         if (a.kind === 'debris' || b.kind === 'debris') {
@@ -840,12 +1202,16 @@ export class NeighborhoodSimulation {
                 y: (pair.bodyA.position.y + pair.bodyB.position.y) * 0.5,
               };
 
-        // Projectile hitting something (may cleave straight through fragile glass!)
+        // Projectile hitting something (may cleave glass, bounce couch, ricochet steel, or pierce walls!)
         let cleaved = false;
         if (a.kind === 'projectile') {
+          const pA = this.projectiles.get(a.id);
+          if (pA && pA.ccdHitTick === this.tick) continue;
           cleaved = this.handleProjectileImpact(a.id, b, relSpeed, contactPt);
         }
         if (b.kind === 'projectile') {
+          const pB = this.projectiles.get(b.id);
+          if (pB && pB.ccdHitTick === this.tick) continue;
           cleaved = this.handleProjectileImpact(b.id, a, relSpeed, contactPt) || cleaved;
         }
         if (cleaved) continue;
@@ -860,7 +1226,7 @@ export class NeighborhoodSimulation {
         }
         if (boulderCrushed) continue;
 
-        // Block-to-block & heavy ground-slam structural impact damage + tactile clack/dust
+        // Block-to-block & heavy ground-slam structural impact damage + material-aware clack/dust
         if (relSpeed > 3.1) {
           if (a.kind === 'block') {
             this.damageBlockFromCollision(a.id, relSpeed, pair.bodyB.mass, b.kind === 'projectile', contactPt);
@@ -878,11 +1244,13 @@ export class NeighborhoodSimulation {
             this.impactClackEventsThisStep += 1;
             const isGroundHit = a.kind === 'ground' || b.kind === 'ground';
             const heavyIntensity = Math.min(1.2, (relSpeed - 3.4) / 8.5);
+            const hitBlk = a.kind === 'block' ? this.blocks.get(a.id) : this.blocks.get(b.id);
             this.pushEvent({
               type: isGroundHit ? 'debris_dust' : 'impact_clack',
               x: contactPt.x,
               y: isGroundHit ? GROUND_Y - 2 : contactPt.y,
               intensity: heavyIntensity,
+              text: isGroundHit ? undefined : hitBlk?.material,
             });
           }
         }
@@ -897,11 +1265,11 @@ export class NeighborhoodSimulation {
           }
         }
       }
-    });
+    };
 
     // Continuous crushing / pinning under collapsed beams, walls & roofs (OG rapid-crush feel!)
-    Matter.Events.on(this.engine, 'collisionActive', (event) => {
-      if (this.settleGrace > 0 || this.config.ambientPreview) return;
+    this.collisionActiveHandler = (event) => {
+      if (this.destroyed || this.settleGrace > 0 || this.config.ambientPreview) return;
 
       const pinMap = new Map<
         string,
@@ -941,24 +1309,22 @@ export class NeighborhoodSimulation {
             continue;
           }
 
-          // Only collapsed/shifted structural blocks or rolling boulders crush from above — never undisturbed resting ceilings!
+          // Only collapsed/shifted structural blocks (incl. steel) or rolling boulders crush from above!
           const isHeavyStruct =
-            blk.material === 'wood' ||
-            blk.material === 'brick' ||
-            blk.material === 'roof' ||
-            blk.propKind === 'rolling_boulder';
+            isStructuralMaterial(blk.material) || blk.propKind === 'rolling_boulder';
           if (!isHeavyStruct) continue;
 
           const distFromRest = Math.hypot(
             blk.body.position.x - blk.restX,
             blk.body.position.y - blk.restY
           );
-          const blkSpeed = Math.hypot(blk.body.velocity.x, blk.body.velocity.y);
+          const blkVel = Matter.Body.getVelocity(blk.body);
+          const blkSpeed = Math.hypot(blkVel.x, blkVel.y);
           // Only crush when a heavy beam has genuinely fallen/tilted onto them — never on minor blast tremors!
           const isCollapsedOrShifted =
             distFromRest > 20 ||
             Math.abs(blk.body.angle) > 0.2 ||
-            blk.body.velocity.y > 0.75;
+            blkVel.y > 0.75;
 
           if (isCollapsedOrShifted && otherBody.position.y < nbr.body.position.y - 4) {
             rec.overheadMass += otherBody.mass;
@@ -983,7 +1349,10 @@ export class NeighborhoodSimulation {
           this.damageNeighbor(neighborId, dmg, rec.pinnedBelow ? 'SQUISHED!' : 'CRUSHED!');
         }
       }
-    });
+    };
+
+    Matter.Events.on(this.engine, 'collisionStart', this.collisionStartHandler);
+    Matter.Events.on(this.engine, 'collisionActive', this.collisionActiveHandler);
   }
 
   private awakenRollingBoulder(blk: BlockEntity): void {
@@ -995,21 +1364,31 @@ export class NeighborhoodSimulation {
     blk.body.frictionAir = 0.0018;
     blk.body.restitution = 0.26;
 
-    const houseCenterX = blk.team === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X;
-    const vx = blk.body.velocity.x;
-    const rollDir =
-      Math.abs(vx) > 0.45
-        ? Math.sign(vx)
-        : Math.abs(houseCenterX - blk.body.position.x) > 40
+    const curVel = Matter.Body.getVelocity(blk.body);
+    const curOmega = Matter.Body.getAngularVelocity(blk.body);
+    const vx = curVel.x;
+
+    let rollDir: number;
+    if (Math.abs(vx) > 0.45) {
+      rollDir = Math.sign(vx);
+    } else if (blk.isLandscape || blk.isNeutral) {
+      // Neutral center-valley boulders roll symmetrically AWAY from the active shooter (toward rival house)!
+      rollDir = this.activeTeam === 'left' ? 1 : -1;
+    } else {
+      const houseCenterX = blk.team === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X;
+      rollDir =
+        Math.abs(houseCenterX - blk.body.position.x) > 40
           ? Math.sign(houseCenterX - blk.body.position.x)
           : blk.team === 'left'
             ? 1
             : -1;
+    }
+
     Matter.Body.setVelocity(blk.body, {
       x: vx + rollDir * 1.45,
-      y: Math.max(blk.body.velocity.y, 0.35),
+      y: Math.max(curVel.y, 0.35),
     });
-    Matter.Body.setAngularVelocity(blk.body, blk.body.angularVelocity + rollDir * 0.065);
+    Matter.Body.setAngularVelocity(blk.body, curOmega + rollDir * 0.065);
 
     this.pushEvent({
       type: 'boulder_crush',
@@ -1031,8 +1410,9 @@ export class NeighborhoodSimulation {
     if (!blk || blk.propKind !== 'rolling_boulder') return false;
     if (other.kind === 'projectile' || other.kind === 'debris') return false;
 
-    const preVx = blk.boulderPreVx ?? blk.body.velocity.x;
-    const preVy = blk.boulderPreVy ?? blk.body.velocity.y;
+    const curVel = Matter.Body.getVelocity(blk.body);
+    const preVx = blk.boulderPreVx ?? curVel.x;
+    const preVy = blk.boulderPreVy ?? curVel.y;
     const preSpeed = Math.max(relSpeed, Math.hypot(preVx, preVy));
 
     if (!blk.boulderActive) {
@@ -1053,14 +1433,17 @@ export class NeighborhoodSimulation {
       this.damageBlock(target, crushDmg, contactPt);
 
       const shatteredOrIgnited =
-        prevBlockExists && (!this.blocks.has(target.id) || (target.tntFuse ?? 0) > 0);
+        prevBlockExists && (!this.blocks.has(target.id) || (target.tntFuse ?? 0) > 0 || (target.grillFuse ?? 0) > 0);
       if (shatteredOrIgnited) {
         // Momentum-conserving crush-through with realistic kinetic energy bleed on each smashed wall/slab
         Matter.Body.setVelocity(blk.body, {
           x: preVx * 0.74,
           y: preVy * 0.74,
         });
-        Matter.Body.setAngularVelocity(blk.body, (blk.boulderPreOmega ?? blk.body.angularVelocity) * 0.82);
+        Matter.Body.setAngularVelocity(
+          blk.body,
+          (blk.boulderPreOmega ?? Matter.Body.getAngularVelocity(blk.body)) * 0.82
+        );
         if ((blk.boulderCrushCooldown ?? 0) <= 0) {
           blk.boulderCrushCooldown = 0.09;
           this.pushEvent({
@@ -1119,9 +1502,21 @@ export class NeighborhoodSimulation {
     const proj = this.projectiles.get(projectileId);
     if (!proj || proj.detonated) return false;
 
+    // Ignore already-pierced walls on the same projectile & ignore dead neighbor corpses!
+    if (other.kind === 'block' && proj.piercedBlockIds?.has(other.id)) {
+      return true;
+    }
+    if (other.kind === 'neighbor') {
+      const hitNbr = this.neighbors.get(other.id);
+      if (!hitNbr || !hitNbr.alive) return true;
+    }
+
+    const hitBlk = other.kind === 'block' ? this.blocks.get(other.id) : undefined;
+    const isNeutralBlock = Boolean(hitBlk && (hitBlk.isLandscape || hitBlk.isNeutral));
+    const hitAliveNbr = other.kind === 'neighbor' ? this.neighbors.get(other.id) : undefined;
     const isOpponentTarget =
-      (other.kind === 'block' && this.blocks.get(other.id)?.team !== proj.team) ||
-      (other.kind === 'neighbor' && this.neighbors.get(other.id)?.team !== proj.team);
+      (other.kind === 'block' && hitBlk !== undefined && !isNeutralBlock && hitBlk.team !== proj.team) ||
+      (other.kind === 'neighbor' && hitAliveNbr !== undefined && hitAliveNbr.alive && hitAliveNbr.team !== proj.team);
 
     if (isOpponentTarget && !this.currentTurnScoredHit) {
       this.currentTurnScoredHit = true;
@@ -1129,15 +1524,13 @@ export class NeighborhoodSimulation {
     }
 
     // GLASS WINDOW CLEAVING ("Smash-Through" Momentum Conservation!):
-    // Fast projectiles smash straight through fragile glass panes into interior rooms instead of stopping outside!
-    if (other.kind === 'block' && proj.variant !== 'flare' && proj.variant !== 'donkey') {
-      const blk = this.blocks.get(other.id);
+    if (other.kind === 'block' && hitBlk && proj.variant !== 'flare' && proj.variant !== 'donkey' && proj.variant !== 'vortex') {
       const preSpeed = Math.hypot(proj.preStepVx, proj.preStepVy);
-      if (blk && blk.material === 'glass' && preSpeed >= 4.2) {
+      if (hitBlk.material === 'glass' && preSpeed >= 4.2) {
         const keepRatio =
           proj.weapon === 'sniper'
             ? 0.95
-            : proj.weapon === 'boulder'
+            : proj.weapon === 'boulder' || proj.weapon === 'mole'
               ? 0.92
               : proj.weapon === 'cannon'
                 ? 0.88
@@ -1149,7 +1542,7 @@ export class NeighborhoodSimulation {
         Matter.Body.setVelocity(proj.body, { x: proj.preStepVx, y: proj.preStepVy });
         Matter.Body.setAngularVelocity(proj.body, proj.preStepOmega);
 
-        this.spawnBlockDebris(blk, contactPt, { x: proj.preStepVx * 0.45, y: proj.preStepVy * 0.45 });
+        this.spawnBlockDebris(hitBlk, contactPt, { x: proj.preStepVx * 0.45, y: proj.preStepVy * 0.45 });
         this.pushEvent({
           type: 'glass_cleave',
           x: contactPt.x,
@@ -1158,18 +1551,93 @@ export class NeighborhoodSimulation {
           vy: proj.preStepVy,
           intensity: 1.0,
         });
-        this.removeBlock(blk.id);
+        this.removeBlock(hitBlk.id);
+        return true;
+      }
+
+      // BOUNCY COUCH TRAMPOLINE REBOUND!
+      if (
+        hitBlk.propKind === 'couch' &&
+        preSpeed >= COUCH_BOUNCE.minProjectileSpeed &&
+        (proj.smashCooldown ?? 0) <= 0
+      ) {
+        const rebound = computeCouchBounceVelocity(
+          proj.preStepVx,
+          proj.preStepVy,
+          hitBlk.body.position,
+          proj.body.position
+        );
+        proj.smashCooldown = 0.14;
+        proj.bounces += 1;
+        proj.hasHit = true;
+        proj.preStepVx = rebound.x;
+        proj.preStepVy = rebound.y;
+        Matter.Body.setVelocity(proj.body, rebound);
+        Matter.Body.setAngularVelocity(proj.body, Math.max(-0.45, Math.min(0.45, rebound.x * 0.03)));
+        this.damageBlock(hitBlk, COUCH_BOUNCE.wearDamagePerBounce, contactPt);
+        this.pushEvent({
+          type: 'couch_bounce',
+          x: contactPt.x,
+          y: contactPt.y,
+          vx: rebound.x,
+          vy: rebound.y,
+          intensity: 1.0,
+          text: COUCH_BOUNCE.label,
+          color: COUCH_BOUNCE.color,
+        });
+        return true;
+      }
+
+      // REINFORCED STEEL RICOCHET!
+      if (
+        !proj.armedToExplode &&
+        proj.bounces < 3 &&
+        (proj.smashCooldown ?? 0) <= 0 &&
+        shouldRicochetOffSteel(hitBlk.material, proj.weapon, relSpeed)
+      ) {
+        proj.smashCooldown = 0.12;
+        proj.bounces += 1;
+        proj.hasHit = true;
+        const curVel = Matter.Body.getVelocity(proj.body);
+        // Reflect energetically off steel slab surface (prefer reflecting major axis)
+        const dx = proj.body.position.x - hitBlk.body.position.x;
+        const dy = proj.body.position.y - hitBlk.body.position.y;
+        const horizSlab = hitBlk.w >= hitBlk.h;
+        const reflVx = horizSlab ? proj.preStepVx * 0.72 : -proj.preStepVx * 0.65;
+        const reflVy = horizSlab
+          ? (dy < 0 ? -Math.max(7.5, Math.abs(proj.preStepVy) * 0.72) : Math.max(6.5, Math.abs(proj.preStepVy) * 0.65))
+          : Math.min(-4.5, curVel.y * 0.6 - 3.5);
+        proj.preStepVx = reflVx;
+        proj.preStepVy = reflVy;
+        Matter.Body.setVelocity(proj.body, { x: reflVx, y: reflVy });
+        Matter.Body.setAngularVelocity(proj.body, (dx >= 0 ? 1 : -1) * 0.35);
+        this.damageBlock(hitBlk, Math.round(relSpeed * 2.5 + 12), contactPt);
+        this.pushEvent({
+          type: 'steel_ricochet',
+          x: contactPt.x,
+          y: contactPt.y,
+          vx: reflVx,
+          vy: reflVy,
+          intensity: Math.min(1.2, relSpeed / 14),
+          weapon: proj.weapon,
+          text: 'CLANG!',
+          color: '#cbd5e1',
+        });
         return true;
       }
     }
 
     // Direct projectile hit on an opponent neighbor delivers immediate punchy damage!
     if (other.kind === 'neighbor' && isOpponentTarget && relSpeed > 2.0 && proj.variant !== 'flare') {
+      this.directHits[proj.team] += 1;
+      if (proj.weapon === 'sniper') {
+        this.sniperHits[proj.team] += 1;
+      }
       const baseDmg = proj.isMini
         ? 22
         : proj.weapon === 'sniper'
           ? 58
-          : proj.weapon === 'boulder'
+          : proj.weapon === 'boulder' || proj.weapon === 'mole'
             ? 44
             : proj.weapon === 'babzooka'
               ? 38
@@ -1184,7 +1652,7 @@ export class NeighborhoodSimulation {
       this.damageNeighbor(other.id, dmg, callout);
     }
 
-    // 1. CATACOW (The Neighborhood): Mini-booms on Bounces 1 & 2, then MEGA MOO-BOOM on 3rd impact!
+    // 1. BOOM-COW (Catacow): 4.0s pulsing fuse · Mini-booms on Bounces 1 & 2, MEGA MOO-BOOM on 3rd impact!
     if (proj.weapon === 'cow' && other.kind !== 'projectile') {
       if (proj.armedToExplode || proj.bounces >= 2) {
         this.detonateProjectile(proj);
@@ -1194,7 +1662,6 @@ export class NeighborhoodSimulation {
         proj.smashCooldown = 0.12;
         proj.bounces += 1;
         proj.hasHit = true;
-        proj.fuseRemaining = Math.max(proj.fuseRemaining, 2.5);
         const origin = { x: proj.body.position.x, y: proj.body.position.y };
         this.pushEvent({
           type: 'moo',
@@ -1220,17 +1687,28 @@ export class NeighborhoodSimulation {
       return false;
     }
 
-    // 2. TODDLER SNIPER (The Neighborhood): Flat armor-piercing round that cleaves wood/prop walls!
+    // 2. TODDLER SNIPER: Flat armor-piercing round that cleaves wood/prop walls without double-hitting!
     if (proj.weapon === 'sniper' && other.kind !== 'projectile') {
-      if (other.kind === 'block' && (proj.sniperPiercesLeft ?? 0) > 0) {
-        const blk = this.blocks.get(other.id);
-        if (blk && (blk.material === 'wood' || blk.material === 'prop')) {
+      if (other.kind === 'block' && hitBlk && (proj.sniperPiercesLeft ?? 0) > 0) {
+        if (hitBlk.material === 'wood' || hitBlk.material === 'prop') {
           proj.sniperPiercesLeft = (proj.sniperPiercesLeft ?? 1) - 1;
-          proj.preStepVx *= 0.82;
-          proj.preStepVy *= 0.82;
+          proj.ccdHitTick = this.tick;
+          if (!proj.piercedBlockIds) proj.piercedBlockIds = new Set<string>();
+          proj.piercedBlockIds.add(hitBlk.id);
+          proj.preStepVx *= 0.86;
+          proj.preStepVy *= 0.86;
+          this.damageBlock(hitBlk, Math.round(175 * (proj.boosted ? 1.4 : 1)), contactPt);
+          const spd = Math.max(0.01, Math.hypot(proj.preStepVx, proj.preStepVy));
+          // Advance cleanly past thin wall seam so Matter solver never stalls bullet on same slab
+          if (this.blocks.has(hitBlk.id)) {
+            const nudge = Math.min(hitBlk.w, hitBlk.h) * 0.5 + proj.radius + 4;
+            Matter.Body.setPosition(proj.body, {
+              x: contactPt.x + (proj.preStepVx / spd) * nudge,
+              y: contactPt.y + (proj.preStepVy / spd) * nudge,
+            });
+          }
           Matter.Body.setVelocity(proj.body, { x: proj.preStepVx, y: proj.preStepVy });
           Matter.Body.setAngularVelocity(proj.body, 0);
-          this.damageBlock(blk, Math.round(165 * (proj.boosted ? 1.4 : 1)), contactPt);
           this.pushEvent({
             type: 'sniper_pierce',
             x: contactPt.x,
@@ -1251,52 +1729,71 @@ export class NeighborhoodSimulation {
       return false;
     }
 
-    // 3. DEATH BIRD (The Neighborhood): Flappy bomber — explodes immediately on solid impact!
+    // 3. DEATH BIRD (Flappy Bomb-Bird): Explodes immediately on solid impact!
     if (proj.weapon === 'bird' && other.kind !== 'projectile' && relSpeed > 2.4) {
       this.detonateProjectile(proj);
       return false;
     }
 
-    // 4. TRIPLE CANNON (The Neighborhood): Heavy explosive shells (both main & split shells)
+    // 4. TRIPLE CANNON: Heavy explosive shells (both main & split shells)
     if (proj.weapon === 'cannon' && other.kind !== 'projectile' && relSpeed > 2.4) {
       this.detonateProjectile(proj);
       return false;
     }
 
-    // 5. STONE THROWER (The Neighborhood): Crushing granite boulder smashing through up to 3 walls/floors!
+    // 5. HEAVY BOULDER (Stone Thrower): Smashes straight through up to 3 non-steel walls/floors!
     if (proj.weapon === 'boulder' && other.kind !== 'projectile') {
       if (
         !proj.armedToExplode &&
         other.kind === 'block' &&
+        hitBlk &&
+        !hitBlk.isStatic &&
+        hitBlk.material !== 'steel' &&
         (proj.boulderSmashesLeft ?? 0) > 0 &&
         (proj.smashCooldown ?? 0) <= 0
       ) {
-        const blk = this.blocks.get(other.id);
-        if (blk) {
-          proj.boulderSmashesLeft = (proj.boulderSmashesLeft ?? 1) - 1;
-          proj.smashCooldown = 0.06;
-          proj.hasHit = true;
-          proj.preStepVx *= 0.78;
-          proj.preStepVy *= 0.78;
-          this.damageBlock(blk, Math.round(170 * (proj.boosted ? 1.4 : 1)), contactPt);
-          this.applyRadialExplosion(
-            contactPt,
-            88 * (proj.boosted ? 1.18 : 1),
-            34 * (proj.boosted ? 1.38 : 1),
-            0.18 * (proj.boosted ? 1.18 : 1),
-            'boulder',
-            { text: 'SMASH!', color: '#cbd5e1' }
-          );
-          this.pushEvent({
-            type: 'boulder_crush',
-            x: contactPt.x,
-            y: contactPt.y,
-            intensity: 1.0,
-            weapon: 'boulder',
-          });
-          Matter.Body.setVelocity(proj.body, { x: proj.preStepVx, y: proj.preStepVy });
-          return true;
-        }
+        proj.boulderSmashesLeft = (proj.boulderSmashesLeft ?? 1) - 1;
+        proj.smashCooldown = 0.055;
+        proj.hasHit = true;
+        if (!proj.piercedBlockIds) proj.piercedBlockIds = new Set<string>();
+        proj.piercedBlockIds.add(hitBlk.id);
+        proj.preStepVx *= 0.8;
+        proj.preStepVy *= 0.8;
+        // Breach non-steel wall cleanly (fracturing beams dramatically while carrying boulder momentum through!)
+        const breachDmg = Math.max(
+          hitBlk.hp + 12,
+          Math.round(240 * (proj.boosted ? 1.4 : 1))
+        );
+        this.damageBlock(hitBlk, breachDmg, contactPt);
+        this.applyRadialExplosion(
+          contactPt,
+          84 * (proj.boosted ? 1.18 : 1),
+          30 * (proj.boosted ? 1.38 : 1),
+          0.17 * (proj.boosted ? 1.18 : 1),
+          'boulder',
+          { text: 'SMASH!', color: '#cbd5e1' }
+        );
+        this.pushEvent({
+          type: 'boulder_crush',
+          x: contactPt.x,
+          y: contactPt.y,
+          intensity: 1.0,
+          weapon: 'boulder',
+        });
+        Matter.Body.setVelocity(proj.body, { x: proj.preStepVx, y: proj.preStepVy });
+        return true;
+      }
+      if (
+        !proj.armedToExplode &&
+        other.kind === 'block' &&
+        hitBlk &&
+        !hitBlk.isStatic &&
+        hitBlk.material !== 'steel' &&
+        (proj.smashCooldown ?? 0) > 0 &&
+        (proj.boulderSmashesLeft ?? 0) > 0
+      ) {
+        Matter.Body.setVelocity(proj.body, { x: proj.preStepVx, y: proj.preStepVy });
+        return true;
       }
       if (
         proj.armedToExplode ||
@@ -1327,20 +1824,95 @@ export class NeighborhoodSimulation {
       return false;
     }
 
-    // 6. BABZOOKA (The Neighborhood): Heavy high-explosive RPG warhead!
+    // 6. BABZOOKA: Heavy high-explosive RPG warhead!
     if (proj.weapon === 'babzooka' && other.kind !== 'projectile' && (proj.abilityUsed || relSpeed > 2.0)) {
       this.detonateProjectile(proj);
       return false;
     }
 
-    // 7. FIREWORKS (The Neighborhood): Explodes in a starburst blast on solid impact (+24% if turbo-boosted!)
+    // 7. STEERABLE FIREWORK: Explodes in a starburst blast on solid impact (+24% if turbo-boosted!)
     if (proj.weapon === 'firework' && other.kind !== 'projectile' && (proj.abilityUsed || relSpeed > 2.8)) {
       this.detonateProjectile(proj);
       return false;
     }
 
-    // 8. BANANA BOMB (Worms W.M.D): Super-bouncy banana that bursts into 5 hyper-bouncy mini-bananas!
+    // 8. BURROWING MOLE: Drills through up to 2 solid wood/brick/roof walls before detonating inside!
+    if (proj.weapon === 'mole' && other.kind !== 'projectile') {
+      if (
+        other.kind === 'block' &&
+        hitBlk &&
+        !hitBlk.isStatic &&
+        hitBlk.material !== 'steel' &&
+        (proj.moleDigsLeft ?? 0) > 0 &&
+        (proj.smashCooldown ?? 0) <= 0
+      ) {
+        proj.moleDigsLeft = (proj.moleDigsLeft ?? 1) - 1;
+        proj.smashCooldown = 0.055;
+        proj.hasHit = true;
+        if (!proj.piercedBlockIds) proj.piercedBlockIds = new Set<string>();
+        proj.piercedBlockIds.add(hitBlk.id);
+        proj.preStepVx *= 0.8;
+        proj.preStepVy *= 0.8;
+        const digDmg = Math.max(
+          Math.ceil(hitBlk.maxHp * 1.9),
+          Math.round(280 * (proj.boosted ? 1.4 : 1))
+        );
+        this.damageBlock(hitBlk, digDmg, contactPt);
+        this.pushEvent({
+          type: 'mole_dig',
+          x: contactPt.x,
+          y: contactPt.y,
+          vx: proj.preStepVx,
+          vy: proj.preStepVy,
+          intensity: 1.05,
+          weapon: 'mole',
+          text: 'BURROW!',
+          color: '#ca8a04',
+        });
+        Matter.Body.setVelocity(proj.body, { x: proj.preStepVx, y: proj.preStepVy });
+        return true;
+      }
+      if (
+        other.kind === 'block' &&
+        hitBlk &&
+        !hitBlk.isStatic &&
+        hitBlk.material !== 'steel' &&
+        (proj.smashCooldown ?? 0) > 0 &&
+        (proj.moleDigsLeft ?? 0) > 0
+      ) {
+        Matter.Body.setVelocity(proj.body, { x: proj.preStepVx, y: proj.preStepVy });
+        return true;
+      }
+      if (relSpeed > 2.0 || other.kind === 'neighbor' || other.kind === 'ground' || (proj.moleDigsLeft ?? 0) <= 0) {
+        this.detonateProjectile(proj);
+      }
+      return false;
+    }
+
+    // 9. WRECKING BOOMERANG: Detonates crisply on solid impact (or after Return Whip into back walls!)
+    if (proj.weapon === 'boomerang' && other.kind !== 'projectile') {
+      if (relSpeed > 2.0 || other.kind === 'neighbor' || other.kind === 'ground') {
+        this.detonateProjectile(proj);
+      }
+      return false;
+    }
+
+    // 10. MAGNET VORTEX: Activates inward-pulling vortex upon landing/settling or mid-flight trigger!
+    if (proj.weapon === 'magnet' && other.kind !== 'projectile') {
+      if (proj.variant === 'vortex') {
+        return false;
+      }
+      proj.bounces += 1;
+      proj.hasHit = true;
+      if (other.kind === 'neighbor' || proj.bounces >= 1) {
+        this.activateMagnetVortex(proj);
+      }
+      return false;
+    }
+
+    // 11. BANANA BOMB (Worms W.M.D): Super-bouncy banana that bursts into 5 hyper-bouncy mini-bananas!
     if (proj.weapon === 'banana' && other.kind !== 'projectile') {
+      const pVel = Matter.Body.getVelocity(proj.body);
       if (proj.isMini) {
         if (other.kind === 'neighbor') {
           this.detonateProjectile(proj);
@@ -1350,7 +1922,7 @@ export class NeighborhoodSimulation {
         proj.hasHit = true;
         Matter.Body.setAngularVelocity(
           proj.body,
-          Math.max(-0.5, Math.min(0.5, proj.body.velocity.x * 0.036))
+          Math.max(-0.5, Math.min(0.5, pVel.x * 0.036))
         );
         if (relSpeed > 3.0) {
           this.pushEvent({
@@ -1376,10 +1948,10 @@ export class NeighborhoodSimulation {
       }
       if (relSpeed > 2.6) {
         const bouncePush = proj.team === 'left' ? 1.8 : -1.8;
-        const nextVx = proj.body.velocity.x * 0.85 + bouncePush;
+        const nextVx = pVel.x * 0.85 + bouncePush;
         Matter.Body.setVelocity(proj.body, {
           x: nextVx,
-          y: Math.min(-11.0, -Math.abs(proj.body.velocity.y) * 0.85 - 4.5),
+          y: Math.min(-11.0, -Math.abs(pVel.y) * 0.85 - 4.5),
         });
         Matter.Body.setAngularVelocity(proj.body, Math.max(-0.45, Math.min(0.45, nextVx * 0.032)));
         this.pushEvent({
@@ -1393,13 +1965,14 @@ export class NeighborhoodSimulation {
       return false;
     }
 
-    // 9. HOLY HAND GRENADE (Worms W.M.D): Bounces heavily & waits to settle before singing Hallelujah!
+    // 12. HOLY HAND GRENADE (Worms W.M.D): Bounces heavily & waits to settle before singing Hallelujah!
     if (proj.weapon === 'holy' && other.kind !== 'projectile') {
+      const pVel = Matter.Body.getVelocity(proj.body);
       proj.bounces += 1;
       proj.hasHit = true;
       Matter.Body.setAngularVelocity(
         proj.body,
-        Math.max(-0.35, Math.min(0.35, proj.body.velocity.x * 0.025))
+        Math.max(-0.35, Math.min(0.35, pVel.x * 0.025))
       );
       if (relSpeed > 3.2) {
         this.pushEvent({
@@ -1413,7 +1986,7 @@ export class NeighborhoodSimulation {
       return false;
     }
 
-    // 10. CONCRETE DONKEY (Worms W.M.D): Target Flare summons giant stone donkey from the sky!
+    // 13. CONCRETE DONKEY (Worms W.M.D): Target Flare summons giant stone donkey from the sky!
     if (proj.weapon === 'donkey' && other.kind !== 'projectile') {
       if (proj.variant === 'flare') {
         const dropX = proj.body.position.x;
@@ -1476,6 +2049,29 @@ export class NeighborhoodSimulation {
     return false;
   }
 
+  private activateMagnetVortex(proj: ProjectileEntity): void {
+    if (proj.variant === 'vortex' || proj.detonated) return;
+    proj.variant = 'vortex';
+    proj.abilityUsed = true;
+    proj.abilityChargesLeft = 0;
+    proj.armedToExplode = true;
+    proj.vortexTimer = MAGNET_VORTEX_DURATION;
+    proj.vortexPulseAccum = 0;
+    proj.fuseRemaining = MAGNET_VORTEX_DURATION + 0.5;
+    const curVel = Matter.Body.getVelocity(proj.body);
+    Matter.Body.setVelocity(proj.body, { x: curVel.x * 0.12, y: curVel.y * 0.12 });
+    this.pushEvent({
+      type: 'magnet_pull',
+      x: proj.body.position.x,
+      y: proj.body.position.y,
+      radius: MAGNET_VORTEX_RADIUS,
+      intensity: 1.15,
+      weapon: 'magnet',
+      text: 'MAGNET VORTEX!',
+      color: '#a855f7',
+    });
+  }
+
   private damageBlockFromCollision(
     blockId: string,
     relSpeed: number,
@@ -1486,9 +2082,14 @@ export class NeighborhoodSimulation {
     const blk = this.blocks.get(blockId);
     if (!blk) return;
     const mat = MATERIAL_PROPS[blk.material];
-    // Sturdy wood/brick/roof beams stay resilient (0.24x self-impact) so minor shifts don't chain-shatter walls,
-    // while brittle glass panes shatter cleanly if a heavy floor/roof collapses onto them!
-    const collisionMult = isProjectile ? 1.05 : blk.material === 'glass' ? 0.95 : 0.24;
+    // Sturdy structural beams stay resilient on gentle shifts while collapsing floors & brittle glass break cleanly!
+    const collisionMult = isProjectile
+      ? 1.05
+      : blk.material === 'glass'
+        ? 0.95
+        : blk.material === 'steel'
+          ? 0.1
+          : 0.24;
     const dmg = calculateImpactDamage(relSpeed, otherMass, mat.damageResist) * collisionMult;
     if (dmg >= 4) {
       this.damageBlock(blk, Math.round(dmg), contactPt);
@@ -1503,7 +2104,8 @@ export class NeighborhoodSimulation {
     const nbr = this.neighbors.get(neighborId);
     if (!nbr || !nbr.alive || nbr.impactDmgCooldown > 0) return;
 
-    const isOverhead = debrisBody.position.y < nbr.body.position.y - 4 && debrisBody.velocity.y > 1.2;
+    const debVel = Matter.Body.getVelocity(debrisBody);
+    const isOverhead = debrisBody.position.y < nbr.body.position.y - 4 && debVel.y > 1.2;
     const raw = Math.round((relSpeed - 2.8) * (isOverhead ? 7.2 : 4.5));
     const dmg = Math.min(34, raw);
     if (dmg >= 6) {
@@ -1524,6 +2126,9 @@ export class NeighborhoodSimulation {
     const nbr = this.neighbors.get(neighborId);
     if (!nbr || !nbr.alive) return;
 
+    const landedBlock = otherKind === 'block' ? this.blocks.get(otherBody.label) : undefined;
+    const landedOnCouch = landedBlock?.propKind === 'couch';
+
     // Falling onto ground OR plummeting onto a lower floor/rubble slab both count as lethal fall-slams!
     const isFloorFallSlam =
       otherKind === 'block' &&
@@ -1534,6 +2139,16 @@ export class NeighborhoodSimulation {
     // Tactile landing squash & jostle wobble even on non-lethal landings/bumps!
     if (isGroundSlam && nbr.preStepVy > 2.0) {
       nbr.squash = Math.min(0.32, nbr.squash + Math.min(0.26, nbr.preStepVy * 0.036));
+      if (landedOnCouch && nbr.preStepVy > 3.4) {
+        this.pushEvent({
+          type: 'couch_bounce',
+          x: nbr.body.position.x,
+          y: nbr.body.position.y + 14,
+          intensity: 0.75,
+          text: 'CUSHIONED!',
+          color: COUCH_BOUNCE.color,
+        });
+      }
     } else if (otherKind === 'block' && relSpeed > 1.75) {
       const pushDir = nbr.body.position.x >= otherBody.position.x ? 1 : -1;
       nbr.tiltVel += pushDir * Math.min(5.0, relSpeed * 0.5);
@@ -1543,13 +2158,18 @@ export class NeighborhoodSimulation {
     if (nbr.impactDmgCooldown > 0) return;
 
     // Overhead crush: a falling or tipping structural block slamming down onto the neighbor from above!
+    const otherVel = Matter.Body.getVelocity(otherBody);
+    const otherAngVel = Matter.Body.getAngularVelocity(otherBody);
     const isOverheadCrush =
       otherKind === 'block' &&
       otherBody.position.y < nbr.body.position.y - 4 &&
-      (otherBody.velocity.y > 0.75 || Math.abs(otherBody.angularVelocity) > 0.04);
+      (otherVel.y > 0.75 || Math.abs(otherAngVel) > 0.04);
 
     const effectiveSpeed = isGroundSlam ? Math.max(relSpeed, nbr.preStepVy) : relSpeed;
-    const dmg = Math.round(calculateNeighborImpactDamage(effectiveSpeed, otherBody.mass, isOverheadCrush, isGroundSlam));
+    let dmg = Math.round(calculateNeighborImpactDamage(effectiveSpeed, otherBody.mass, isOverheadCrush, isGroundSlam));
+    if (isGroundSlam && landedOnCouch) {
+      dmg = Math.round(dmg * COUCH_BOUNCE.neighborFallReduction);
+    }
     if (dmg >= 5) {
       nbr.impactDmgCooldown = 0.055;
       if (isOverheadCrush) {
@@ -1573,11 +2193,13 @@ export class NeighborhoodSimulation {
           ? TEAM_META[blk.team].roofColor
           : blk.material === 'glass'
             ? '#bae6fd'
-            : blk.propKind === 'tnt'
+            : blk.propKind === 'tnt' || blk.propKind === 'gas_grill'
               ? '#dc2626'
-              : blk.propKind === 'rolling_boulder'
-                ? '#78716c'
-                : mat.fill;
+              : blk.propKind === 'bonus_crate'
+                ? '#facc15'
+                : blk.propKind === 'rolling_boulder'
+                  ? '#78716c'
+                  : mat.fill;
     const stroke = blk.material === 'glass' ? '#38bdf8' : mat.stroke;
 
     const chunkCount = blk.material === 'glass' ? 5 : 4;
@@ -1595,15 +2217,15 @@ export class NeighborhoodSimulation {
       const id = `deb_${this.nextEntityUid++}`;
       const cw =
         blk.material === 'glass'
-          ? 8 + Math.random() * 8
-          : Math.max(9, Math.min(26, (Math.max(blk.w, blk.h) * 0.24) * (0.75 + Math.random() * 0.5)));
+          ? 8 + this.matchRng() * 8
+          : Math.max(9, Math.min(26, Math.max(blk.w, blk.h) * 0.24 * (0.75 + this.matchRng() * 0.5)));
       const ch =
         blk.material === 'glass'
-          ? 5 + Math.random() * 6
-          : Math.max(7, Math.min(14, Math.min(blk.w, blk.h) * (0.55 + Math.random() * 0.35)));
+          ? 5 + this.matchRng() * 6
+          : Math.max(7, Math.min(14, Math.min(blk.w, blk.h) * (0.55 + this.matchRng() * 0.35)));
 
-      const spreadX = (Math.random() - 0.5) * Math.min(blk.w * 0.7, 46);
-      const spreadY = (Math.random() - 0.5) * Math.min(blk.h * 0.7, 46);
+      const spreadX = (this.matchRng() - 0.5) * Math.min(blk.w * 0.7, 46);
+      const spreadY = (this.matchRng() - 0.5) * Math.min(blk.h * 0.7, 46);
       const sx = blk.body.position.x + spreadX;
       const sy = Math.min(GROUND_Y - ch, blk.body.position.y + spreadY);
 
@@ -1612,7 +2234,7 @@ export class NeighborhoodSimulation {
         friction: mat.friction,
         restitution: Math.min(0.45, mat.restitution + 0.14),
         frictionAir: 0.01,
-        angle: blk.body.angle + (Math.random() - 0.5) * 0.7,
+        angle: blk.body.angle + (this.matchRng() - 0.5) * 0.7,
         chamfer: { radius: 1.5 },
         collisionFilter: {
           category: CAT_DEBRIS,
@@ -1621,24 +2243,25 @@ export class NeighborhoodSimulation {
         label: id,
       });
 
+      const blkVel = Matter.Body.getVelocity(blk.body);
       const outDx = sx - originPt.x;
       const outDy = sy - originPt.y;
       const outDist = Math.max(1, Math.hypot(outDx, outDy));
-      const kick = 3.2 + Math.random() * 4.8;
+      const kick = 3.2 + this.matchRng() * 4.8;
       const vx =
-        blk.body.velocity.x +
+        blkVel.x +
         (biasVel ? biasVel.x : (outDx / outDist) * kick) +
-        (Math.random() - 0.5) * 3.2;
+        (this.matchRng() - 0.5) * 3.2;
       const vy =
-        blk.body.velocity.y +
+        blkVel.y +
         (biasVel ? biasVel.y : (outDy / outDist) * kick - 2.6) -
-        Math.random() * 2.4;
+        this.matchRng() * 2.4;
 
       Matter.Body.setVelocity(body, { x: vx, y: vy });
-      Matter.Body.setAngularVelocity(body, (Math.random() - 0.5) * 0.42);
+      Matter.Body.setAngularVelocity(body, (this.matchRng() - 0.5) * 0.42);
       Matter.Composite.add(this.world, body);
 
-      const maxLife = 2.6 + Math.random() * 1.1;
+      const maxLife = 2.6 + this.matchRng() * 1.1;
       this.debris.push({
         id,
         team: blk.team,
@@ -1656,27 +2279,122 @@ export class NeighborhoodSimulation {
     }
   }
 
+  private triggerTvShortCircuit(origin: Vec2, sourceId: string): void {
+    const zapRange = TV_SHORT_CIRCUIT.radius;
+    let arcsLeft = TV_SHORT_CIRCUIT.maxArcs;
+    let emitted = false;
+
+    const nearbyNeighbors = Array.from(this.neighbors.values())
+      .filter((n) => n.alive)
+      .map((n) => ({
+        nbr: n,
+        dist: Math.hypot(n.body.position.x - origin.x, n.body.position.y - origin.y),
+      }))
+      .filter((item) => item.dist <= zapRange)
+      .sort((a, b) => a.dist - b.dist);
+
+    for (const item of nearbyNeighbors) {
+      if (arcsLeft <= 0) break;
+      arcsLeft -= 1;
+      emitted = true;
+      this.pushEvent({
+        type: 'tv_zap',
+        x: origin.x,
+        y: origin.y,
+        targetX: item.nbr.body.position.x,
+        targetY: item.nbr.body.position.y - 10,
+        intensity: 1.05,
+        text: TV_SHORT_CIRCUIT.label,
+        color: TV_SHORT_CIRCUIT.color,
+      });
+      this.damageNeighbor(item.nbr.id, TV_SHORT_CIRCUIT.neighborDamage, 'ZAP!');
+    }
+
+    if (arcsLeft > 0) {
+      const nearbyProps = Array.from(this.blocks.values())
+        .filter(
+          (b) =>
+            b.id !== sourceId &&
+            !b.isStatic &&
+            (b.material === 'glass' ||
+              b.propKind === 'tnt' ||
+              b.propKind === 'gas_grill' ||
+              b.propKind === 'firework_stash')
+        )
+        .map((b) => ({
+          blk: b,
+          dist: Math.hypot(b.body.position.x - origin.x, b.body.position.y - origin.y),
+        }))
+        .filter((item) => item.dist <= zapRange && item.dist > 6)
+        .sort((a, b) => a.dist - b.dist);
+
+      for (const item of nearbyProps) {
+        if (arcsLeft <= 0 || !this.blocks.has(item.blk.id)) break;
+        arcsLeft -= 1;
+        emitted = true;
+        this.pushEvent({
+          type: 'tv_zap',
+          x: origin.x,
+          y: origin.y,
+          targetX: item.blk.body.position.x,
+          targetY: item.blk.body.position.y,
+          intensity: 0.95,
+          color: TV_SHORT_CIRCUIT.color,
+        });
+        this.damageBlock(item.blk, TV_SHORT_CIRCUIT.propDamage, origin);
+      }
+    }
+
+    if (!emitted) {
+      this.pushEvent({
+        type: 'tv_zap',
+        x: origin.x,
+        y: origin.y,
+        intensity: 0.9,
+        text: TV_SHORT_CIRCUIT.label,
+        color: TV_SHORT_CIRCUIT.color,
+      });
+    }
+  }
+
   private damageBlock(blk: BlockEntity, amount: number, impactPoint?: Vec2): void {
     if (blk.isStatic || amount <= 0 || !this.blocks.has(blk.id)) return;
     if (blk.tntFuse !== undefined && blk.tntFuse > 0) return; // Already sizzling toward detonation!
+    if (blk.grillFuse !== undefined && blk.grillFuse > 0) return; // Already leaking propane toward detonation!
     if ((blk.boilerFuse !== undefined && blk.boilerFuse > 0) || blk.boilerLaunching) return; // Already pressurizing/launching!
+
     blk.hp -= amount;
+    blk.hitFlash = 0.12;
+    const pos = { x: blk.body.position.x, y: blk.body.position.y };
+
+    // Interactive TV / Arcade short-circuit sparks on significant hit OR destruction!
+    if (
+      isElectricProp(blk.propKind) &&
+      !blk.tvZapped &&
+      !this.config.ambientPreview &&
+      (amount >= 10 || blk.hp <= 0)
+    ) {
+      blk.tvZapped = true;
+      this.triggerTvShortCircuit(pos, blk.id);
+    }
+
     if (blk.hp > 0) return;
 
     const overkill = -blk.hp;
-    const pos = { x: blk.body.position.x, y: blk.body.position.y };
     const hitPt = impactPoint ?? pos;
     const isTnt = blk.propKind === 'tnt';
+    const isGrill = blk.propKind === 'gas_grill';
     const isBoiler = blk.propKind === 'steam_boiler';
 
+    const blkVel = Matter.Body.getVelocity(blk.body);
+
     // STAGGERED TNT CHAIN-REACTION IGNITION:
-    // Instead of popping on the exact same millisecond, ignite a sizzling 0.09-0.14s fuse for dramatic chain cascades!
-    if (isTnt && this.settleGrace <= 0 && !this.config.ambientPreview) {
+    if (isTnt && !this.config.ambientPreview) {
       blk.hp = 1;
-      blk.tntFuse = 0.085 + Math.random() * 0.055;
+      blk.tntFuse = 0.085 + this.matchRng() * 0.055;
       Matter.Body.setVelocity(blk.body, {
-        x: blk.body.velocity.x + (Math.random() - 0.5) * 1.4,
-        y: Math.min(blk.body.velocity.y, -2.4),
+        x: blkVel.x + (this.matchRng() - 0.5) * 1.4,
+        y: Math.min(blkVel.y, -2.4),
       });
       this.pushEvent({
         type: 'tnt_ignite',
@@ -1688,13 +2406,31 @@ export class NeighborhoodSimulation {
       return;
     }
 
+    // BACKYARD PROPANE GAS GRILL IGNITION:
+    if (isGrill && !this.config.ambientPreview) {
+      blk.hp = 1;
+      blk.grillFuse = GAS_GRILL_BLAST.fuseMin + this.matchRng() * GAS_GRILL_BLAST.fuseJitter;
+      Matter.Body.setVelocity(blk.body, {
+        x: blkVel.x + (this.matchRng() - 0.5) * 1.2,
+        y: Math.min(blkVel.y, -2.0),
+      });
+      this.pushEvent({
+        type: 'grill_ignite',
+        x: pos.x,
+        y: pos.y - blk.h * 0.4,
+        intensity: 1.0,
+        text: 'GAS LEAK!',
+        color: GAS_GRILL_BLAST.color,
+      });
+      return;
+    }
+
     // PRESSURIZED STEAM BOILER LAUNCH:
-    // Hisses & shudders for 0.18s, then rockets straight up through upper floors before popping!
-    if (isBoiler && this.settleGrace <= 0 && !this.config.ambientPreview) {
+    if (isBoiler && !this.config.ambientPreview) {
       blk.hp = 1;
       blk.boilerFuse = 0.18;
       Matter.Body.setVelocity(blk.body, {
-        x: blk.body.velocity.x * 0.3,
+        x: blkVel.x * 0.3,
         y: -1.8,
       });
       this.pushEvent({
@@ -1709,9 +2445,9 @@ export class NeighborhoodSimulation {
     }
 
     // MULTI-STAGE DYNAMIC RIGID-BODY BEAM FRACTURE (up to 2 cascading splits!):
-    // Massive 6-story beams snap into 2 buckling sub-beams, which can snap again under subsequent blasts/collapses!
     if (
       !isTnt &&
+      !isGrill &&
       blk.fractureDepth < 2 &&
       blk.propKind === undefined &&
       (blk.material === 'wood' || blk.material === 'brick' || blk.material === 'roof') &&
@@ -1726,19 +2462,25 @@ export class NeighborhoodSimulation {
           w: blk.w,
           h: blk.h,
           angle: blk.body.angle,
-          vx: blk.body.velocity.x,
-          vy: blk.body.velocity.y,
-          angularVelocity: blk.body.angularVelocity,
+          vx: blkVel.x,
+          vy: blkVel.y,
+          angularVelocity: Matter.Body.getAngularVelocity(blk.body),
         },
         hitPt,
         blk.fractureDepth
       );
 
       if (pieces) {
-        const houseCategory = blk.team === 'left' ? CAT_LEFT_HOUSE : CAT_RIGHT_HOUSE;
+        const blockCategory =
+          blk.isLandscape || blk.isNeutral
+            ? CAT_GROUND
+            : blk.team === 'left'
+              ? CAT_LEFT_HOUSE
+              : CAT_RIGHT_HOUSE;
         const mat = MATERIAL_PROPS[blk.material];
         const nextDepth = blk.fractureDepth + 1;
-        const subHp = Math.max(22, Math.round(blk.maxHp * (nextDepth === 1 ? 0.42 : 0.36)));
+        // Cap fractured sub-beam HP budget so snapping a beam never inflates house integrityPct upward!
+        const subHp = Math.max(22, Math.round(blk.maxHp * (nextDepth === 1 ? 0.28 : 0.24)));
         this.removeBlock(blk.id);
 
         for (const spec of pieces) {
@@ -1751,7 +2493,7 @@ export class NeighborhoodSimulation {
             frictionAir: 0.008,
             angle: spec.angle,
             chamfer: { radius: 2 },
-            collisionFilter: { category: houseCategory, mask: CAT_ALL },
+            collisionFilter: { category: blockCategory, mask: CAT_ALL },
             label: subId,
           });
           Matter.Body.setVelocity(subBody, { x: spec.vx, y: spec.vy });
@@ -1762,10 +2504,13 @@ export class NeighborhoodSimulation {
             team: blk.team,
             material: blk.material,
             style: blk.style,
+            isLandscape: blk.isLandscape,
+            isNeutral: blk.isNeutral,
             w: spec.w,
             h: spec.h,
             hp: subHp,
             maxHp: subHp,
+            hitFlash: 0.12,
             fractured: true,
             fractureDepth: nextDepth,
             fractureSide: spec.fractureSide,
@@ -1780,6 +2525,7 @@ export class NeighborhoodSimulation {
           this.prevPos.set(subId, { x: spec.x, y: spec.y, angle: spec.angle });
         }
 
+        this.structureVersion += 1;
         this.pushEvent({
           type: 'beam_snap',
           x: hitPt.x,
@@ -1792,15 +2538,32 @@ export class NeighborhoodSimulation {
 
     const destroyedPropKind = blk.propKind;
     const destroyedTeam = blk.team;
+    const wasNeutralOrLand = Boolean(blk.isNeutral || blk.isLandscape);
     this.spawnBlockDebris(blk, hitPt);
     this.removeBlock(blk.id);
 
+    if (!wasNeutralOrLand && this.settleGrace <= 0 && !this.config.ambientPreview) {
+      this.turnBlocksBroken += 1;
+      if (this.turnBlocksBroken >= 5 && !this.turnComboAnnounced) {
+        this.turnComboAnnounced = true;
+        this.pushEvent({
+          type: 'damage_text',
+          x: pos.x,
+          y: pos.y - 36,
+          text: `DEMOLITION x${this.turnBlocksBroken}!`,
+          color: '#facc15',
+        });
+      }
+    }
+
     const evtType =
-      blk.material === 'glass'
-        ? 'shatter'
-        : blk.material === 'brick' || blk.material === 'roof'
-          ? 'brick_break'
-          : 'wood_break';
+      blk.material === 'steel'
+        ? 'steel_ricochet'
+        : blk.material === 'glass'
+          ? 'shatter'
+          : blk.material === 'brick' || blk.material === 'roof'
+            ? 'brick_break'
+            : 'wood_break';
     this.pushEvent({
       type: evtType,
       x: pos.x,
@@ -1808,9 +2571,23 @@ export class NeighborhoodSimulation {
       intensity: 0.85,
     });
 
-    // Reactive Architectural House Surprises!
-    if (this.settleGrace <= 0 && !this.config.ambientPreview && destroyedPropKind) {
-      if (destroyedPropKind === 'firework_stash') {
+    // Reactive Architectural House Surprises & Golden Bonus Crates!
+    if (!this.config.ambientPreview && destroyedPropKind) {
+      if (destroyedPropKind === 'bonus_crate') {
+        const earner = this.activeTeam;
+        this.cratesBroken[earner] += 1;
+        this.pushEvent({
+          type: 'crate_break',
+          x: pos.x,
+          y: pos.y,
+          team: earner,
+          intensity: 1.2,
+          text: 'BONUS CRATE!',
+          color: '#facc15',
+        });
+        const reward = pickCratePowerUp(this.matchRng);
+        this.triggerPowerUp(earner, reward);
+      } else if (destroyedPropKind === 'firework_stash') {
         this.pushEvent({
           type: 'firework_stash_burst',
           x: pos.x,
@@ -1889,7 +2666,7 @@ export class NeighborhoodSimulation {
       });
       if (blk.material === 'glass') {
         this.damageBlock(blk, Math.round(48 * falloff + 18), origin);
-      } else if (blk.propKind === 'tnt' || blk.propKind === 'firework_stash') {
+      } else if (blk.propKind === 'tnt' || blk.propKind === 'gas_grill' || blk.propKind === 'firework_stash') {
         this.damageBlock(blk, Math.round(30 * falloff + 12), origin);
       }
     }
@@ -1948,7 +2725,14 @@ export class NeighborhoodSimulation {
     // Arc remaining bolts into nearby glass panes or explosive props!
     if (arcsLeft > 0) {
       const glassOrProps = Array.from(this.blocks.values())
-        .filter((b) => !b.isStatic && (b.material === 'glass' || b.propKind === 'tnt' || b.propKind === 'firework_stash'))
+        .filter(
+          (b) =>
+            !b.isStatic &&
+            (b.material === 'glass' ||
+              b.propKind === 'tnt' ||
+              b.propKind === 'gas_grill' ||
+              b.propKind === 'firework_stash')
+        )
         .map((b) => ({
           blk: b,
           dist: Math.hypot(b.body.position.x - origin.x, b.body.position.y - origin.y),
@@ -2012,6 +2796,11 @@ export class NeighborhoodSimulation {
     nbr.hitFlash = 1.0;
     nbr.squash = Math.min(0.3, nbr.squash + 0.14);
 
+    // Track accidental friendly fire / self-damage for Post-Match Party Awards!
+    if ((this.phase === 'flying' || this.phase === 'settling') && nbr.team === this.activeTeam) {
+      this.selfDamage[this.activeTeam] += clamped;
+    }
+
     this.pushEvent({
       type: 'damage_text',
       x: nbr.body.position.x,
@@ -2024,14 +2813,17 @@ export class NeighborhoodSimulation {
       nbr.hp = 0;
       nbr.alive = false;
       nbr.koTimer = 1.25;
+      // Immediately strip projectile/house collision masks so KO corpse only bounces off ground!
+      nbr.body.collisionFilter.mask = CAT_GROUND;
       // Seamlessly hand off spring-pendulum tilt into full tumbling rigid-body ragdoll!
       Matter.Body.setInertia(nbr.body, 900);
       Matter.Body.setAngle(nbr.body, nbr.tiltAngle);
       const spinDir = nbr.team === 'left' ? -1 : 1;
+      const curVel = Matter.Body.getVelocity(nbr.body);
       Matter.Body.setAngularVelocity(nbr.body, nbr.tiltVel * 0.04 + spinDir * 0.28);
       Matter.Body.setVelocity(nbr.body, {
-        x: nbr.body.velocity.x * 0.55 + spinDir * 4.8,
-        y: Math.min(-7.5, nbr.body.velocity.y - 6.8),
+        x: curVel.x * 0.55 + spinDir * 4.8,
+        y: Math.min(-7.5, curVel.y - 6.8),
       });
       this.pushEvent({
         type: 'ko',
@@ -2041,6 +2833,30 @@ export class NeighborhoodSimulation {
         text: `${nbr.name} KO!`,
         color: '#f59e0b',
       });
+
+      this.turnKoCount += 1;
+      if (this.turnKoCount >= 2) {
+        this.pushEvent({
+          type: 'damage_text',
+          x: nbr.body.position.x,
+          y: nbr.body.position.y - 54,
+          text: this.turnKoCount === 2 ? 'DOUBLE KO!' : `MULTI KO x${this.turnKoCount}!`,
+          color: '#facc15',
+        });
+      }
+
+      // Defensive guard: if a late collapse/storm kills a neighbor during aiming/ai_thinking
+      if ((this.phase === 'aiming' || this.phase === 'ai_thinking') && !this.config.ambientPreview) {
+        const winner = this.checkVictoryNow();
+        if (winner) {
+          this.finishMatch(winner);
+        } else if (nbr.id === this.activeNeighborId) {
+          this.selectNextActiveNeighbor(this.activeTeam);
+          if (this.phase === 'ai_thinking') {
+            this.prepareAiTurn();
+          }
+        }
+      }
     }
   }
 
@@ -2051,7 +2867,8 @@ export class NeighborhoodSimulation {
     proj.abilityChargesLeft = 0;
     proj.armedToExplode = true;
     proj.fuseRemaining = 1.05;
-    Matter.Body.setVelocity(proj.body, { x: proj.body.velocity.x * 0.25, y: proj.body.velocity.y * 0.25 });
+    const curVel = Matter.Body.getVelocity(proj.body);
+    Matter.Body.setVelocity(proj.body, { x: curVel.x * 0.25, y: curVel.y * 0.25 });
     this.pushEvent({
       type: 'hallelujah',
       x: proj.body.position.x,
@@ -2065,9 +2882,10 @@ export class NeighborhoodSimulation {
 
   private summonConcreteDonkey(dropX: number, team: TeamId, boosted = false): void {
     const clampedX = Math.max(120, Math.min(WORLD_WIDTH - 120, dropX));
+    const spawnY = computeSkyDropAltitude(this.getMinStructureTopY(), 140);
     const id = `proj_${this.nextEntityUid++}`;
     const radius = 38;
-    const body = Matter.Bodies.circle(clampedX, -70, radius, {
+    const body = Matter.Bodies.circle(clampedX, spawnY, radius, {
       density: 0.032,
       restitution: 0.25,
       friction: 0.15,
@@ -2084,7 +2902,7 @@ export class NeighborhoodSimulation {
       weapon: 'donkey',
       team,
       radius,
-      fuseRemaining: 4.8,
+      fuseRemaining: 6.5,
       abilityUsed: true,
       abilityChargesLeft: 0,
       bounces: 0,
@@ -2106,12 +2924,12 @@ export class NeighborhoodSimulation {
     };
     this.projectiles.set(id, entity);
     this.bodyLookup.set(body.id, { kind: 'projectile', id });
-    this.prevPos.set(id, { x: clampedX, y: -70, angle: 0 });
+    this.prevPos.set(id, { x: clampedX, y: spawnY, angle: 0 });
 
     this.pushEvent({
       type: 'donkey_call',
       x: clampedX,
-      y: 160,
+      y: Math.min(160, spawnY + 210),
       intensity: 1.4,
       weapon: 'donkey',
       text: 'CONCRETE DONKEY!',
@@ -2129,8 +2947,9 @@ export class NeighborhoodSimulation {
     const powerRadiusMult = proj.boosted ? 1.22 : 1.0;
     const powerDmgMult = proj.boosted ? 1.45 : 1.0;
     const powerForceMult = proj.boosted ? 1.2 : 1.0;
+    const suddenDeathDmgMult = this.suddenDeathActive ? 1 + 0.12 * this.suddenDeathLevel : 1.0;
     const radius = spec.explosionRadius * miniMult * boostMult * powerRadiusMult;
-    const maxDamage = spec.explosionDamage * miniMult * boostMult * powerDmgMult;
+    const maxDamage = spec.explosionDamage * miniMult * boostMult * powerDmgMult * suddenDeathDmgMult;
     const maxForce = spec.explosionForce * miniMult * boostMult * powerForceMult;
 
     const calloutMap: Partial<Record<WeaponId, { text: string; color: string }>> = {
@@ -2141,6 +2960,9 @@ export class NeighborhoodSimulation {
       boulder: { text: 'ROCKSLIDE!', color: '#cbd5e1' },
       babzooka: { text: 'BABZOOKA BOOM!', color: '#fb923c' },
       firework: { text: proj.abilityUsed ? 'MEGA STARBURST!' : 'STARBURST!', color: '#f472b6' },
+      mole: { text: 'MOLE BOOM!', color: '#f59e0b' },
+      boomerang: { text: 'BOOMERANG SLAM!', color: '#10b981' },
+      magnet: { text: 'VORTEX BURST!', color: '#a855f7' },
       banana: { text: 'BANANA SPLIT!', color: '#fde047' },
       holy: { text: 'HALLELUJAH BOOM!', color: '#fef08a' },
       donkey: { text: 'DONKEY QUAKE!', color: '#e2e8f0' },
@@ -2206,20 +3028,30 @@ export class NeighborhoodSimulation {
       color: callout?.color,
     });
 
-    // Snapshot solid structural walls prior to blast for realistic directional blast shielding
-    const occluders: BlastOccluder[] = Array.from(this.blocks.values()).map((b) => ({
-      id: b.id,
-      x: b.body.position.x,
-      y: b.body.position.y,
-      w: b.w,
-      h: b.h,
-      angle: b.body.angle,
-      material: b.material,
-    }));
+    // Spatially filter blast occluders to blocks near the blast radius (cuts occlusion work in half!)
+    const maxOccDist = radius * 1.65;
+    const occluders: BlastOccluder[] = [];
+    for (const b of this.blocks.values()) {
+      if (b.material === 'prop') continue;
+      const reach = (b.w + b.h) * 0.55;
+      if (
+        Math.abs(b.body.position.x - origin.x) > maxOccDist + reach ||
+        Math.abs(b.body.position.y - origin.y) > maxOccDist + reach
+      ) {
+        continue;
+      }
+      occluders.push({
+        id: b.id,
+        x: b.body.position.x,
+        y: b.body.position.y,
+        w: b.w,
+        h: b.h,
+        angle: b.body.angle,
+        material: b.material,
+      });
+    }
 
     // Create a real finite-speed propagating pressure wavefront:
-    // - Inner core fireball (<= 44% radius) detonates immediately for zero-latency impact punch.
-    // - Outer supersonic pressure front sweeps across the house at 1850 px/s, snapping rooms sequentially!
     const coreRadius = radius * 0.44;
     const waveColor =
       weapon === 'holy'
@@ -2228,9 +3060,11 @@ export class NeighborhoodSimulation {
           ? '#f472b6'
           : weapon === 'sniper'
             ? '#f87171'
-            : weapon === 'donkey'
-              ? '#e2e8f0'
-              : '#fde047';
+            : weapon === 'magnet'
+              ? '#a855f7'
+              : weapon === 'donkey'
+                ? '#e2e8f0'
+                : '#fde047';
 
     const wave: ActiveShockwave = {
       id: `sw_${this.nextEntityUid++}`,
@@ -2278,7 +3112,7 @@ export class NeighborhoodSimulation {
       const dx = contactPt.x - origin.x;
       const dy = contactPt.y - origin.y;
       const dist = Math.hypot(dx, dy);
-      const effectiveRadius = blk.propKind === 'tnt' ? radius * 1.0 : radius;
+      const effectiveRadius = blk.propKind === 'tnt' || blk.propKind === 'gas_grill' ? radius * 1.0 : radius;
       if (dist > outerR) continue;
 
       wave.hitBlocks.add(blk.id);
@@ -2297,7 +3131,7 @@ export class NeighborhoodSimulation {
 
       if (blk.isStatic) continue;
       const rawOcc = computeBlastOcclusionFactor(origin, blk.body.position, wave.occluders, blk.id);
-      const occ = blk.propKind === 'tnt' ? Math.max(0.62, rawOcc) : rawOcc;
+      const occ = blk.propKind === 'tnt' || blk.propKind === 'gas_grill' ? Math.max(0.62, rawOcc) : rawOcc;
       const { damage, forceMagnitude } = calculateExplosionEffect(
         dist,
         effectiveRadius,
@@ -2312,18 +3146,12 @@ export class NeighborhoodSimulation {
         const nx = dist > 0.5 ? dx / dist : cmDx / cmDist;
         const ny = dist > 0.5 ? dy / dist : cmDy / cmDist;
 
-        // Heavy masonry/timber walls resist blast shove so explosions crack & breach locally rather than sliding entire stories sideways
+        // Heavy structural walls (incl. reinforced steel) resist lateral sliding so blasts breach & collapse rooms cleanly
         const isDonkey = wave.weapon === 'donkey';
-        const isHeavyStructural = blk.material === 'brick' || blk.material === 'roof' || blk.material === 'wood';
+        const isHeavyStructural = isStructuralMaterial(blk.material);
         const blockForceScale = isDonkey
           ? 0.92
-          : blk.material === 'brick'
-            ? 0.2
-            : blk.material === 'roof'
-              ? 0.25
-              : blk.material === 'wood'
-                ? 0.28
-                : 0.66;
+          : getMaterialBlastForceScale(blk.material);
         const scaledForce = forceMagnitude * blockForceScale;
         const leverWeight = isHeavyStructural && !isDonkey ? 0.3 : 0.65;
         const liftBias = isHeavyStructural && !isDonkey ? 0.07 : 0.24;
@@ -2336,16 +3164,19 @@ export class NeighborhoodSimulation {
           y: (ny - liftBias) * scaledForce,
         });
 
+        // Physics-first destruction rebalance: punchier breaching on wood/brick/roof while steel holds fast!
         const blastMult =
-          blk.propKind === 'tnt'
-            ? 1.38
-            : blk.material === 'glass' || blk.material === 'prop'
-              ? 0.94
-              : isDonkey
-                ? 2.35
-                : wave.weapon === 'holy'
-                  ? 1.04
-                  : 0.67;
+          blk.propKind === 'tnt' || blk.propKind === 'gas_grill'
+            ? 1.42
+            : blk.material === 'steel'
+              ? 0.52
+              : blk.material === 'glass' || blk.material === 'prop'
+                ? 1.0
+                : isDonkey
+                  ? 2.35
+                  : wave.weapon === 'holy'
+                    ? 1.12
+                    : 0.96;
         const scaledDmg = Math.round((damage * blastMult) / MATERIAL_PROPS[blk.material].damageResist);
         if (scaledDmg > 0) {
           this.damageBlock(blk, scaledDmg, contactPt);
@@ -2370,7 +3201,7 @@ export class NeighborhoodSimulation {
       }
     }
 
-    // 3. Ripple neighbors with pressure stagger & blast damage when the wavefront hits!
+    // 3. Ripple neighbors with pressure stagger & wall-shielded blast damage!
     for (const nbr of this.neighbors.values()) {
       if (!nbr.alive || wave.hitNeighbors.has(nbr.id)) continue;
       const dx = nbr.body.position.x - origin.x;
@@ -2387,11 +3218,12 @@ export class NeighborhoodSimulation {
         nbr.squash = Math.min(0.3, nbr.squash + waveFactor * 0.24);
       }
 
-      const occ = Math.max(0.82, computeBlastOcclusionFactor(origin, nbr.body.position, wave.occluders));
+      // Solid walls meaningfully shield neighbors until breached (~0.48 min occlusion vs old 0.82 wall-bleed)!
+      const occ = Math.max(0.48, computeBlastOcclusionFactor(origin, nbr.body.position, wave.occluders));
       const { damage, forceMagnitude } = calculateExplosionEffect(
         dist,
-        radius * 1.28,
-        wave.maxDamage * 1.36 * occ,
+        radius * 1.22,
+        wave.maxDamage * 1.12 * occ,
         wave.maxForce * 0.85 * occ
       );
       if (damage > 0) {
@@ -2425,15 +3257,23 @@ export class NeighborhoodSimulation {
    * Prevents Sniper rounds, Turbo Rockets & Babzookas from ever tunneling through thin glass or wood walls!
    */
   private sweepFastProjectiles(): void {
-    if (this.settleGrace > 0 || this.config.ambientPreview || this.projectiles.size === 0) return;
+    if (this.config.ambientPreview || this.projectiles.size === 0) return;
 
     const ownHouseMask = (team: TeamId) => (team === 'left' ? CAT_LEFT_HOUSE : CAT_RIGHT_HOUSE);
 
     for (const proj of Array.from(this.projectiles.values())) {
-      if (proj.detonated || !this.projectiles.has(proj.id)) continue;
-      // Matter.js 0.20 velocity is in px per 16.667ms; at 120Hz (8.333ms) per-step displacement is velocity * 0.5
-      const stepDx = proj.body.velocity.x * 0.5;
-      const stepDy = proj.body.velocity.y * 0.5;
+      if (
+        proj.detonated ||
+        !this.projectiles.has(proj.id) ||
+        proj.ccdHitTick === this.tick ||
+        proj.variant === 'vortex'
+      ) {
+        continue;
+      }
+      // Matter.js 0.20 velocity (via getVelocity) is in px per 16.667ms; at 120Hz (8.333ms) per-step displacement is vel * 0.5
+      const pVel = Matter.Body.getVelocity(proj.body);
+      const stepDx = pVel.x * 0.5;
+      const stepDy = pVel.y * 0.5;
       const stepDist = Math.hypot(stepDx, stepDy);
       if (stepDist <= proj.radius * 0.78) continue;
 
@@ -2452,9 +3292,10 @@ export class NeighborhoodSimulation {
         otherBody: Matter.Body;
       } | null = null;
 
-      // Test against blocks
+      // Test against blocks (use actual Matter collisionFilter.category so neutral landscape/structures get symmetric CCD!)
       for (const blk of this.blocks.values()) {
-        const blkCat = ownHouseMask(blk.team);
+        if (proj.piercedBlockIds?.has(blk.id)) continue;
+        const blkCat = blk.body.collisionFilter.category ?? CAT_GROUND;
         if ((mask & blkCat) === 0) continue;
         const reach = (blk.w + blk.h) * 0.55;
         if (
@@ -2487,7 +3328,7 @@ export class NeighborhoodSimulation {
       // Test against alive neighbors (ray-circle check)
       for (const nbr of this.neighbors.values()) {
         if (!nbr.alive) continue;
-        const nbrCat = ownHouseMask(nbr.team);
+        const nbrCat = nbr.body.collisionFilter.category ?? ownHouseMask(nbr.team);
         if ((mask & nbrCat) === 0) continue;
         const r = 21 + proj.radius * 0.5;
         const fx = p0.x - nbr.body.position.x;
@@ -2510,10 +3351,9 @@ export class NeighborhoodSimulation {
       }
 
       if (bestHit) {
-        const relSpeed = Math.hypot(
-          proj.body.velocity.x - bestHit.otherBody.velocity.x,
-          proj.body.velocity.y - bestHit.otherBody.velocity.y
-        );
+        proj.ccdHitTick = this.tick;
+        const otherVel = Matter.Body.getVelocity(bestHit.otherBody);
+        const relSpeed = Math.hypot(pVel.x - otherVel.x, pVel.y - otherVel.y);
         // Move projectile right to exact surface contact point so explosions/pierces originate cleanly on the wall!
         Matter.Body.setPosition(proj.body, bestHit.point);
         this.handleProjectileImpact(proj.id, bestHit.other, relSpeed, bestHit.point);
@@ -2528,6 +3368,7 @@ export class NeighborhoodSimulation {
     this.bodyLookup.delete(blk.body.id);
     this.blocks.delete(id);
     this.prevPos.delete(id);
+    this.structureVersion += 1;
   }
 
   private removeProjectile(id: string): void {
@@ -2539,24 +3380,292 @@ export class NeighborhoodSimulation {
     this.prevPos.delete(id);
   }
 
+  private checkVictoryNow(): TeamId | null {
+    return evaluateVictory(Array.from(this.neighbors.values()), {
+      activeTeam: this.activeTeam,
+      leftIntegrityPct: this.computeTeamIntegrityPct('left'),
+      rightIntegrityPct: this.computeTeamIntegrityPct('right'),
+    });
+  }
+
   private selectNextActiveNeighbor(team: TeamId): void {
     const alive = Array.from(this.neighbors.values())
       .filter((n) => n.team === team && n.alive)
       .sort((a, b) => a.index - b.index);
     if (alive.length === 0) return;
 
-    const cursor = this.teamShooterCursor[team] % alive.length;
-    const chosen = alive[cursor];
-    this.teamShooterCursor[team] = (cursor + 1) % alive.length;
+    const chosen = pickNextRoundRobinNeighbor(alive, this.lastShooterIndex[team]);
+    if (!chosen) return;
+    this.lastShooterIndex[team] = chosen.index;
     this.activeNeighborId = chosen.id;
 
     // Strictly lock weapon to this neighbor's unique signature weapon,
     // UNLESS this team unlocked a 1-shot W.M.D. Super-Weapon from a Sky Surprise crate!
-    const superWep = this.pendingSuperWeapon[team];
+    const superWep = this.getPendingSuperWeapon(team);
     if (superWep && this.hasAmmo(team, superWep)) {
       this.selectedWeapon = superWep;
     } else {
       this.selectedWeapon = chosen.signatureWeapon;
+    }
+  }
+
+  public selectActiveNeighbor(team: TeamId, neighborId: string): boolean {
+    if (this.phase !== 'aiming' || team !== this.activeTeam || this.turnOrder !== 'pick') {
+      return false;
+    }
+    const nbr = this.neighbors.get(neighborId);
+    if (!nbr || !nbr.alive || nbr.team !== team) return false;
+    this.activeNeighborId = nbr.id;
+    this.lastShooterIndex[team] = nbr.index;
+    this.selectedWeapon = nbr.signatureWeapon;
+    if (this.aimPreview && this.aimPreview.team === team) {
+      this.aimPreview.shooterId = nbr.id;
+      this.aimPreview.weapon = this.selectedWeapon;
+      this.aimPreview.origin = this.getActiveShooterOrigin();
+    }
+    return true;
+  }
+
+  public setAiTeams(aiTeams: Record<TeamId, boolean>): void {
+    this.config = {
+      ...this.config,
+      aiTeams: { left: Boolean(aiTeams.left), right: Boolean(aiTeams.right) },
+    };
+    if (this.config.ambientPreview || this.phase === 'gameover') return;
+    if (this.phase === 'aiming' && this.config.aiTeams[this.activeTeam]) {
+      this.phase = 'ai_thinking';
+      this.prepareAiTurn();
+    } else if (this.phase === 'ai_thinking' && !this.config.aiTeams[this.activeTeam]) {
+      this.phase = 'aiming';
+      this.aiPlannedPull = null;
+      this.aiShotPlan = null;
+      this.aimPreview = null;
+    }
+  }
+
+  public getTurnMeta(): {
+    activeTeam: TeamId;
+    phase: TurnPhase;
+    activeNeighborId: string;
+    selectedWeapon: WeaponId;
+    origin: Vec2;
+  } {
+    return {
+      activeTeam: this.activeTeam,
+      phase: this.phase,
+      activeNeighborId: this.activeNeighborId,
+      selectedWeapon: this.selectedWeapon,
+      origin: this.getActiveShooterOrigin(),
+    };
+  }
+
+  public triggerPowerUp(team: TeamId, kind: PowerUpKind): void {
+    const meta = POWERUP_META[kind];
+    const ownHouseX = team === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X;
+    const enemyHouseX = team === 'left' ? RIGHT_HOUSE_X : LEFT_HOUSE_X;
+
+    if (kind === 'trampoline_shield') {
+      const ownSpec = team === 'left' ? this.leftMapSpec : this.rightMapSpec;
+      let outerEdgeX: number | undefined;
+      for (const blk of this.blocks.values()) {
+        if (blk.team !== team || blk.isStatic || blk.isLandscape || blk.isNeutral) continue;
+        const edge =
+          team === 'left'
+            ? blk.body.position.x + blk.w * 0.5
+            : blk.body.position.x - blk.w * 0.5;
+        if (outerEdgeX === undefined) {
+          outerEdgeX = edge;
+        } else {
+          outerEdgeX = team === 'left' ? Math.max(outerEdgeX, edge) : Math.min(outerEdgeX, edge);
+        }
+      }
+      this.trampolineShields = this.trampolineShields.filter((s) => s.team !== team);
+      const shield = createTrampolineShield(
+        team,
+        ownSpec.footprintWidth,
+        `shield_${this.nextEntityUid++}`,
+        outerEdgeX
+      );
+      this.trampolineShields.push(shield);
+      this.pushEvent({
+        type: 'shield_grant',
+        x: shield.x,
+        y: shield.y,
+        team,
+        intensity: 1.25,
+        text: meta.banner,
+        color: meta.color,
+      });
+      return;
+    }
+
+    if (kind === 'sky_bomb_rain') {
+      const dropY = computeSkyDropAltitude(this.getMinStructureTopY(), 110);
+      const driftVx = team === 'left' ? 1.8 : -1.8;
+      const offsets = [-360, -240, -120, 0, 120, 240, 360];
+      offsets.forEach((dx, idx) => {
+        const bx = Math.max(
+          180,
+          Math.min(WORLD_WIDTH - 180, enemyHouseX + dx + (this.matchRng() - 0.5) * 48)
+        );
+        const by = dropY - idx * 36;
+        const bomb = this.spawnProjectile(
+          'cannon',
+          team,
+          { x: bx, y: by },
+          { x: driftVx, y: 15.5 + (idx % 3) * 1.4 },
+          true,
+          true
+        );
+        bomb.boosted = true;
+        bomb.fuseRemaining = 5.5;
+      });
+      this.pushEvent({
+        type: 'meteor_call',
+        x: enemyHouseX,
+        y: Math.max(120, this.getMinStructureTopY()),
+        team,
+        intensity: 1.35,
+        text: meta.banner,
+        color: meta.color,
+      });
+      return;
+    }
+
+    if (kind === 'duct_tape_repair') {
+      let topY = GROUND_Y - 140;
+      let anchorX = ownHouseX;
+      const teamBlocks: BlockEntity[] = [];
+      for (const blk of this.blocks.values()) {
+        if (blk.team !== team || blk.isStatic || blk.isLandscape || blk.isNeutral) continue;
+        teamBlocks.push(blk);
+        if (blk.hp < blk.maxHp) {
+          blk.hp = Math.min(blk.maxHp, blk.hp + Math.round(blk.maxHp * 0.35));
+        }
+        if (blk.propKind === undefined && blk.body.position.y - blk.h * 0.5 < topY) {
+          topY = blk.body.position.y - blk.h * 0.5;
+          anchorX = blk.body.position.x;
+        }
+      }
+
+      // Avoid overlapping any alive neighbor standing on top of the roof
+      const beamW = 176;
+      const beamH = 24;
+      let beamY = topY - beamH * 0.5 - 2;
+      for (const nbr of this.neighbors.values()) {
+        if (!nbr.alive || nbr.team !== team) continue;
+        if (
+          Math.abs(nbr.body.position.x - anchorX) < beamW * 0.5 + 24 &&
+          Math.abs(nbr.body.position.y - beamY) < 42
+        ) {
+          beamY = Math.min(beamY, nbr.body.position.y - 46);
+        }
+      }
+
+      const id = `blk_${this.nextEntityUid++}`;
+      const mat = MATERIAL_PROPS.roof;
+      const hp = getBlockInitialHp('roof');
+      const ownHouseCat = team === 'left' ? CAT_LEFT_HOUSE : CAT_RIGHT_HOUSE;
+      const body = Matter.Bodies.rectangle(anchorX, beamY, beamW, beamH, {
+        density: mat.density,
+        friction: mat.friction,
+        frictionStatic: 0.72,
+        restitution: mat.restitution,
+        frictionAir: 0.008,
+        collisionFilter: { category: ownHouseCat, mask: CAT_ALL },
+        label: id,
+      });
+      Matter.Composite.add(this.world, body);
+      const canopy: BlockEntity = {
+        id,
+        team,
+        material: 'roof',
+        style: 'standard',
+        isStatic: false,
+        w: beamW,
+        h: beamH,
+        hp,
+        maxHp: hp,
+        fractured: false,
+        fractureDepth: 0,
+        stress: 0,
+        fatigue: 0,
+        restX: anchorX,
+        restY: beamY,
+        hitFlash: 0.25,
+        body,
+      };
+      this.blocks.set(id, canopy);
+      this.bodyLookup.set(body.id, { kind: 'block', id });
+      this.prevPos.set(id, { x: anchorX, y: beamY, angle: 0 });
+
+      // Anchor canopy beam cleanly to any underlying support blocks within reach
+      for (const sup of teamBlocks) {
+        if (sup.propKind !== undefined) continue;
+        const dx = Math.abs(sup.body.position.x - anchorX);
+        const dy = sup.body.position.y - sup.h * 0.5 - (beamY + beamH * 0.5);
+        if (dx <= (sup.w + beamW) * 0.48 && Math.abs(dy) <= 44) {
+          const sx = Math.max(
+            sup.body.position.x - sup.w * 0.4,
+            Math.min(sup.body.position.x + sup.w * 0.4, anchorX)
+          );
+          const sy = (beamY + beamH * 0.5 + (sup.body.position.y - sup.h * 0.5)) * 0.5;
+          this.joints.push({
+            id: `jnt_${this.nextEntityUid++}`,
+            blockAId: canopy.id,
+            blockBId: sup.id,
+            localA: this.worldToBodyLocal(canopy.body, sx, sy),
+            localB: this.worldToBodyLocal(sup.body, sx, sy),
+            restAngleDiff: this.normalizeAngle(sup.body.angle - canopy.body.angle),
+            stiffness: 0.0011,
+            angularStiffness: 0.068,
+            maxStretch: 24,
+            maxAngle: 0.34,
+          });
+        }
+      }
+      this.structureVersion += 1;
+
+      this.pushEvent({
+        type: 'duct_tape_repair',
+        x: anchorX,
+        y: beamY,
+        team,
+        intensity: 1.2,
+        text: meta.banner,
+        color: meta.color,
+      });
+      return;
+    }
+
+    if (kind === 'double_overcharge') {
+      this.overchargeTeam[team] = true;
+      this.extraTurnCount[team] += 1;
+      this.pushEvent({
+        type: 'mystery_box_pickup',
+        x: ownHouseX,
+        y: GROUND_Y - 260,
+        team,
+        intensity: 1.3,
+        text: meta.banner,
+        color: meta.color,
+      });
+      return;
+    }
+
+    if (kind === 'gust_shifter') {
+      this.wind = computeGustShiftWind(this.wind, team, this.matchRng());
+      this.pushEvent({
+        type: 'jetstream_boost',
+        x: WORLD_WIDTH / 2,
+        y: GROUND_Y - 340,
+        vx: this.wind * 2.5,
+        vy: 0,
+        team,
+        intensity: 1.25,
+        text: meta.banner,
+        color: meta.color,
+      });
     }
   }
 
@@ -2583,7 +3692,7 @@ export class NeighborhoodSimulation {
   public selectWeapon(team: TeamId, weapon: WeaponId): boolean {
     if (this.phase !== 'aiming' || team !== this.activeTeam) return false;
     const active = this.neighbors.get(this.activeNeighborId);
-    const allowedSuper = this.pendingSuperWeapon[team];
+    const allowedSuper = this.getPendingSuperWeapon(team);
     // Each neighbor is strictly locked to their own signature weapon (or an earned 1-shot W.M.D. crate!)
     if (!active || (weapon !== active.signatureWeapon && weapon !== allowedSuper)) return false;
     this.selectedWeapon = weapon;
@@ -2598,17 +3707,37 @@ export class NeighborhoodSimulation {
   }
 
   public fireShot(team: TeamId, pull: Vec2, weapon?: WeaponId): boolean {
-    if (this.phase !== 'aiming' && this.phase !== 'ai_thinking') return false;
+    if (!canFireInPhase(this.phase)) return false;
     if (team !== this.activeTeam) return false;
 
-    const chosenWeapon = weapon && this.hasAmmo(team, weapon) ? weapon : this.selectedWeapon;
+    const activeNbr = this.neighbors.get(this.activeNeighborId);
+    const allowedSuper = this.getPendingSuperWeapon(team);
+    let chosenWeapon = this.selectedWeapon;
+    if (weapon && this.hasAmmo(team, weapon)) {
+      if (this.config.strictWeaponLock) {
+        if (activeNbr && (weapon === activeNbr.signatureWeapon || weapon === allowedSuper)) {
+          chosenWeapon = weapon;
+        }
+      } else {
+        chosenWeapon = weapon;
+      }
+    }
     if (!this.hasAmmo(team, chosenWeapon)) return false;
 
     const { velocity, valid } = computeSlingshotVelocity(pull, chosenWeapon);
     if (!valid) return false;
 
     const origin = this.getActiveShooterOrigin();
-    this.spawnProjectile(chosenWeapon, team, origin, velocity, false);
+    const proj = this.spawnProjectile(chosenWeapon, team, origin, velocity, false);
+    if (this.overchargeTeam[team]) {
+      proj.boosted = true;
+      this.overchargeTeam[team] = false;
+    }
+    this.lastShotPull[team] = {
+      origin: { x: origin.x, y: origin.y },
+      pull: { x: pull.x, y: pull.y },
+      weapon: chosenWeapon,
+    };
 
     // Snappy physical recoil kickback on the firing neighbor (scaled to weapon punch!)
     const shooter = this.neighbors.get(this.activeNeighborId);
@@ -2627,11 +3756,12 @@ export class NeighborhoodSimulation {
     if (this.ammo[team][chosenWeapon] > 0) {
       this.ammo[team][chosenWeapon] -= 1;
     }
-    if (this.pendingSuperWeapon[team] && chosenWeapon === this.pendingSuperWeapon[team]) {
-      this.pendingSuperWeapon[team] = null;
-    }
+    this.consumePendingSuperWeapon(team, chosenWeapon);
     this.shotsFired[team] += 1;
     this.currentTurnScoredHit = false;
+    this.turnKoCount = 0;
+    this.turnBlocksBroken = 0;
+    this.turnComboAnnounced = false;
     this.aimPreview = null;
     this.phase = 'flying';
     this.settleTimer = 0;
@@ -2640,6 +3770,8 @@ export class NeighborhoodSimulation {
       type: 'shot_fired',
       x: origin.x,
       y: origin.y,
+      vx: velocity.x,
+      vy: velocity.y,
       team,
       weapon: chosenWeapon,
     });
@@ -2675,7 +3807,8 @@ export class NeighborhoodSimulation {
     const baseMask = CAT_ALL & ~CAT_DEBRIS;
     const initialMask = hasExitedOwn ? baseMask : baseMask & ~ownHouseCat;
     const isNoseAligned = weapon === 'firework' || (weapon === 'donkey' && !isMini);
-    const isForwardAligned = weapon === 'bird' || weapon === 'sniper' || weapon === 'babzooka';
+    const isForwardAligned =
+      weapon === 'bird' || weapon === 'sniper' || weapon === 'babzooka' || weapon === 'mole';
     const initialAngle = isNoseAligned
       ? Math.atan2(velocity.y, velocity.x) + Math.PI / 2
       : isForwardAligned
@@ -2693,11 +3826,15 @@ export class NeighborhoodSimulation {
     });
     Matter.Body.setVelocity(body, velocity);
     const initSpin =
-      isNoseAligned || isForwardAligned ? 0 : (velocity.x >= 0 ? 1 : -1) * (isMini ? 0.16 : 0.045);
+      weapon === 'boomerang'
+        ? (velocity.x >= 0 ? 1 : -1) * 0.35
+        : isNoseAligned || isForwardAligned
+          ? 0
+          : (velocity.x >= 0 ? 1 : -1) * (isMini ? 0.16 : 0.045);
     Matter.Body.setAngularVelocity(body, initSpin);
     Matter.Composite.add(this.world, body);
 
-    const hasClickAbility = !isMini && weapon !== 'cow' && weapon !== 'sniper' && weapon !== 'babzooka';
+    const hasClickAbility = weaponHasMidFlightAbility(weapon, isMini);
     const entity: ProjectileEntity = {
       id,
       weapon,
@@ -2705,11 +3842,18 @@ export class NeighborhoodSimulation {
       radius,
       fuseRemaining: spec.fuseSeconds,
       abilityUsed: !hasClickAbility,
-      abilityChargesLeft: !hasClickAbility ? 0 : weapon === 'bird' ? 4 : 1,
+      abilityChargesLeft: getWeaponAbilityCharges(weapon, isMini),
       bounces: 0,
       armedToExplode: false,
       sniperPiercesLeft: weapon === 'sniper' ? 2 : 0,
       boulderSmashesLeft: weapon === 'boulder' ? 3 : 0,
+      moleDigsLeft: weapon === 'mole' ? MOLE_BURROW_LAYERS : 0,
+      piercedBlockIds: new Set<string>(),
+      fuseTickAccum: 0,
+      steerAngle:
+        weapon === 'firework' && !isMini
+          ? computeFireworkSteerHeading(origin, velocity, team).angle
+          : undefined,
       variant: weapon === 'donkey' && !isMini ? 'flare' : isMini ? 'mini' : undefined,
       isMini,
       boosted: false,
@@ -2731,9 +3875,10 @@ export class NeighborhoodSimulation {
   private collectMysteryBox(box: MysteryBoxState, proj: ProjectileEntity): void {
     // Permanently remove this Mystery Box for the rest of the match (never respawns on turns!)
     this.mysteryBoxes.delete(box.id);
+    this.cratesBroken[proj.team] += 1;
 
     if (box.reward === 'extra_turn') {
-      this.extraTurnTeam = proj.team;
+      this.extraTurnCount[proj.team] += 1;
       this.pushEvent({
         type: 'mystery_box_pickup',
         x: box.x,
@@ -2885,7 +4030,7 @@ export class NeighborhoodSimulation {
 
     if (meta.wmdWeapon) {
       const wmd = meta.wmdWeapon;
-      this.pendingSuperWeapon[proj.team] = wmd;
+      this.enqueueSuperWeapon(proj.team, wmd);
       if (this.ammo[proj.team][wmd] >= 0) {
         this.ammo[proj.team][wmd] = Math.max(1, this.ammo[proj.team][wmd]);
       }
@@ -2936,10 +4081,11 @@ export class NeighborhoodSimulation {
     if (s.reward === 'meteor_shower') {
       const enemyHouseX = proj.team === 'left' ? RIGHT_HOUSE_X : LEFT_HOUSE_X;
       const driftVx = proj.team === 'left' ? 2.1 : -2.1;
+      const dropY = computeSkyDropAltitude(this.getMinStructureTopY(), 110);
       const offsets = [-200, 0, 200];
       offsets.forEach((dx, idx) => {
         const mx = Math.max(180, Math.min(WORLD_WIDTH - 180, enemyHouseX + dx + (this.matchRng() - 0.5) * 60));
-        const my = -75 - idx * 55;
+        const my = dropY - idx * 55;
         const meteor = this.spawnProjectile(
           'cannon',
           proj.team,
@@ -2996,7 +4142,7 @@ export class NeighborhoodSimulation {
         color: meta.color,
       });
       for (const blk of Array.from(this.blocks.values())) {
-        if (blk.team !== enemyTeam || blk.isStatic || blk.isLandscape) continue;
+        if (blk.team !== enemyTeam || blk.isStatic || blk.isLandscape || blk.isNeutral) continue;
         if (blk.propKind === 'rolling_boulder' && !blk.boulderActive) {
           this.awakenRollingBoulder(blk);
           continue;
@@ -3012,6 +4158,47 @@ export class NeighborhoodSimulation {
         if (nbr.team !== enemyTeam || !nbr.alive) continue;
         nbr.tiltVel += (this.matchRng() > 0.5 ? 1 : -1) * 6.5;
         nbr.squash = Math.min(0.3, nbr.squash + 0.18);
+      }
+    }
+  }
+
+  private checkTrampolineShields(): void {
+    for (const sh of this.trampolineShields) {
+      stepTrampolineShield(sh, FIXED_DT);
+    }
+    if (this.trampolineShields.length === 0 || this.projectiles.size === 0) return;
+
+    for (const proj of Array.from(this.projectiles.values())) {
+      if (proj.detonated || proj.variant === 'donkey' || proj.variant === 'vortex') continue;
+      const p1 = proj.body.position;
+      const prev = this.prevPos.get(proj.id);
+      const p0 = prev ? { x: prev.x, y: prev.y } : p1;
+      const vel = Matter.Body.getVelocity(proj.body);
+
+      for (const sh of this.trampolineShields) {
+        const def = computeTrampolineDeflection(p1, proj.radius, vel, proj.team, sh, p0);
+        if (def && def.hit) {
+          Matter.Body.setPosition(proj.body, def.newPos);
+          Matter.Body.setVelocity(proj.body, def.newVel);
+          this.prevPos.set(proj.id, { x: def.newPos.x, y: def.newPos.y, angle: proj.body.angle });
+          proj.exitedOwnHouse = true;
+          proj.body.collisionFilter.mask = CAT_ALL & ~CAT_DEBRIS;
+          proj.rocketHeading = undefined;
+          proj.bounces += 1;
+          sh.flashTimer = 0.45;
+          this.pushEvent({
+            type: 'trampoline_deflect',
+            x: sh.x,
+            y: sh.y,
+            vx: def.newVel.x,
+            vy: def.newVel.y,
+            team: sh.team,
+            intensity: 1.2,
+            text: 'BOING! DEFLECTED!',
+            color: '#22d3ee',
+          });
+          break;
+        }
       }
     }
   }
@@ -3036,7 +4223,7 @@ export class NeighborhoodSimulation {
     if (this.arenaGadgets.length === 0 || this.projectiles.size === 0) return;
 
     for (const proj of Array.from(this.projectiles.values())) {
-      if (proj.detonated || proj.variant === 'donkey') continue;
+      if (proj.detonated || proj.variant === 'donkey' || proj.variant === 'vortex') continue;
       const p1 = proj.body.position;
       const prev = this.prevPos.get(proj.id);
       const p0 = prev ? { x: prev.x, y: prev.y } : p1;
@@ -3132,8 +4319,8 @@ export class NeighborhoodSimulation {
     }
   }
 
-  public triggerActiveAbility(team: TeamId): boolean {
-    if (this.phase !== 'flying' || team !== this.activeTeam) return false;
+  public triggerActiveAbility(team: TeamId, targetWorld?: Vec2 | null): boolean {
+    if (!canTriggerAbilityInPhase(this.phase) || team !== this.activeTeam) return false;
 
     const active = Array.from(this.projectiles.values()).find(
       (p) => p.team === team && p.abilityChargesLeft > 0 && !p.detonated && !p.isMini
@@ -3141,7 +4328,7 @@ export class NeighborhoodSimulation {
     if (!active) return false;
 
     const pos = active.body.position;
-    const vel = active.body.velocity;
+    const vel = Matter.Body.getVelocity(active.body);
 
     // 1. DEATH BIRD (The Neighborhood): Multi-flap mid-air hop up to 4 times!
     if (active.weapon === 'bird') {
@@ -3199,9 +4386,10 @@ export class NeighborhoodSimulation {
       return true;
     }
 
-    // 3. STONE THROWER (The Neighborhood): The one true Meteor Crush Slam straight down through roofs!
+    // 3. STONE THROWER (The Neighborhood): Meteor Crush Slam straight down through roofs (keeps wall-smashing power!)
     if (active.weapon === 'boulder') {
-      active.armedToExplode = true;
+      active.armedToExplode = false;
+      active.boulderSmashesLeft = Math.max(active.boulderSmashesLeft ?? 0, 3);
       Matter.Body.setVelocity(active.body, { x: vel.x * 0.3, y: 25 });
       this.pushEvent({
         type: 'boulder_crush',
@@ -3215,20 +4403,18 @@ export class NeighborhoodSimulation {
       return true;
     }
 
-    // 7. FIREWORKS (The Neighborhood): Steered zero-gravity turbo rocket ignite!
+    // 4. STEERABLE FIREWORKS: Redirect toward clicked/tapped world coordinate (or tactical forward dive)!
     if (active.weapon === 'firework') {
-      const boostVx = Math.abs(vel.x) < 2.5 ? (active.team === 'left' ? 16 : -16) : vel.x;
-      const highAltitude = pos.y < GROUND_Y - 500;
-      const boostVy = vel.y < 1.2 ? (highAltitude ? 3.2 : 0.6) : vel.y;
-      const angle = Math.atan2(boostVy, boostVx);
+      const steered = computeFireworkSteerHeading(pos, vel, active.team, targetWorld);
       const boostSpeed = 27;
       active.armedToExplode = true;
-      active.rocketHeading = { x: Math.cos(angle), y: Math.sin(angle) };
+      active.rocketHeading = steered.heading;
+      active.steerAngle = steered.angle;
       Matter.Body.setVelocity(active.body, {
-        x: Math.cos(angle) * boostSpeed,
-        y: Math.sin(angle) * boostSpeed,
+        x: steered.heading.x * boostSpeed,
+        y: steered.heading.y * boostSpeed,
       });
-      Matter.Body.setAngle(active.body, angle + Math.PI / 2);
+      Matter.Body.setAngle(active.body, steered.angle + Math.PI / 2);
       Matter.Body.setAngularVelocity(active.body, 0);
       this.pushEvent({
         type: 'rocket',
@@ -3236,9 +4422,55 @@ export class NeighborhoodSimulation {
         y: pos.y,
         intensity: 1.25,
         weapon: 'firework',
-        text: 'FIREWORK BOOST!',
+        text: targetWorld ? 'STEERED BOOST!' : 'FIREWORK BOOST!',
         color: '#ec4899',
       });
+      return true;
+    }
+
+    // 5. BURROWING MOLE / LAWNMOWER DRILL: Power Drill Dive straight into roofs & walls!
+    if (active.weapon === 'mole') {
+      const diveVel = computeMoleDiveVelocity(vel, active.team);
+      active.moleDigsLeft = Math.max(active.moleDigsLeft ?? 0, MOLE_BURROW_LAYERS);
+      Matter.Body.setVelocity(active.body, diveVel);
+      Matter.Body.setAngle(active.body, Math.atan2(diveVel.y, diveVel.x));
+      this.pushEvent({
+        type: 'mole_dig',
+        x: pos.x,
+        y: pos.y,
+        team: active.team,
+        weapon: 'mole',
+        intensity: 1.15,
+        text: 'POWER DRILL DIVE!',
+        color: '#a16207',
+      });
+      return true;
+    }
+
+    // 6. WRECKING BOOMERANG: Mid-flight Return Whip reversing backward to smash rear facades!
+    if (active.weapon === 'boomerang') {
+      const whipVel = computeBoomerangWhipVelocity(vel, active.team);
+      active.variant = 'returning';
+      Matter.Body.setVelocity(active.body, whipVel);
+      Matter.Body.setAngularVelocity(active.body, (whipVel.x >= 0 ? 1 : -1) * 0.45);
+      this.pushEvent({
+        type: 'boomerang_whip',
+        x: pos.x,
+        y: pos.y,
+        vx: whipVel.x,
+        vy: whipVel.y,
+        team: active.team,
+        weapon: 'boomerang',
+        intensity: 1.2,
+        text: 'RETURN WHIP!',
+        color: '#14b8a6',
+      });
+      return true;
+    }
+
+    // 7. TACTICAL MAGNET BOMB: Detonate vortex immediately in mid-air to yank enemies & debris together!
+    if (active.weapon === 'magnet') {
+      this.activateMagnetVortex(active);
       return true;
     }
 
@@ -3271,21 +4503,9 @@ export class NeighborhoodSimulation {
     this.aiThinkTimer = 1.05;
 
     const shooterOrigin = this.getActiveShooterOrigin();
-    const enemyTeam: TeamId = this.activeTeam === 'left' ? 'right' : 'left';
-    const aliveEnemies = Array.from(this.neighbors.values()).filter(
-      (n) => n.team === enemyTeam && n.alive
-    );
-    const target =
-      aliveEnemies.length > 0
-        ? aliveEnemies[Math.floor(Math.random() * aliveEnemies.length)]
-        : null;
-    const targetPos: Vec2 = target
-      ? { x: target.body.position.x, y: target.body.position.y - 18 }
-      : { x: enemyTeam === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X, y: GROUND_Y - 180 };
-
     // Strictly fire the active neighbor's locked signature weapon (or an unlocked W.M.D. Sky Surprise!)
     const activeNeighbor = this.neighbors.get(this.activeNeighborId);
-    const superWep = this.pendingSuperWeapon[this.activeTeam];
+    const superWep = this.getPendingSuperWeapon(this.activeTeam);
     this.aiPlannedWeapon =
       superWep && this.hasAmmo(this.activeTeam, superWep)
         ? superWep
@@ -3293,20 +4513,78 @@ export class NeighborhoodSimulation {
     this.selectedWeapon = this.aiPlannedWeapon;
 
     const anomalyG = this.activeAnomaly?.kind === 'moon_gravity' ? 0.58 : 1;
-    this.aiPlannedPull = computeAiPull(
+    const blockSnaps: BlockState[] = [];
+    for (const blk of this.blocks.values()) {
+      blockSnaps.push({
+        id: blk.id,
+        team: blk.team,
+        material: blk.material,
+        style: blk.style,
+        propKind: blk.propKind,
+        isStatic: blk.isStatic,
+        isLandscape: blk.isLandscape,
+        isNeutral: blk.isNeutral,
+        x: blk.body.position.x,
+        y: blk.body.position.y,
+        w: blk.w,
+        h: blk.h,
+        angle: blk.body.angle,
+        hp: blk.hp,
+        maxHp: blk.maxHp,
+        fractured: blk.fractured,
+        fractureDepth: blk.fractureDepth,
+        fractureSide: blk.fractureSide,
+        stress: blk.stress,
+      });
+    }
+    const neighborSnaps: NeighborState[] = [];
+    for (const nbr of this.neighbors.values()) {
+      neighborSnaps.push({
+        id: nbr.id,
+        team: nbr.team,
+        index: nbr.index,
+        name: nbr.name,
+        signatureWeapon: nbr.signatureWeapon,
+        shirtColor: nbr.shirtColor,
+        hairColor: nbr.hairColor,
+        skinColor: nbr.skinColor,
+        hatStyle: nbr.hatStyle,
+        bodyScale: nbr.bodyScale,
+        x: nbr.body.position.x,
+        y: nbr.body.position.y,
+        angle: nbr.alive ? nbr.tiltAngle : nbr.body.angle,
+        hp: nbr.hp,
+        maxHp: nbr.maxHp,
+        shieldHp: nbr.shieldHp > 0 ? nbr.shieldHp : undefined,
+        alive: nbr.alive,
+        koTimer: nbr.koTimer,
+        hitFlash: nbr.hitFlash,
+        squash: nbr.squash,
+      });
+    }
+
+    this.aiShotPlan = planSmartAiShot({
+      team: this.activeTeam,
       shooterOrigin,
-      targetPos,
-      this.wind,
-      this.aiPlannedWeapon,
-      Math.random(),
-      anomalyG
-    );
+      weapon: this.aiPlannedWeapon,
+      wind: this.wind,
+      gravityMult: anomalyG,
+      difficulty: this.aiDifficulty,
+      blocks: blockSnaps,
+      neighbors: neighborSnaps,
+      trampolineShields: this.trampolineShields,
+      mysteryBoxes: Array.from(this.mysteryBoxes.values()),
+      skySurprises: this.skySurprises,
+      rng: this.matchRng,
+    });
+    this.aiPlannedPull = this.aiShotPlan.pull;
   }
 
   /**
    * Advances simulation by exactly one fixed 1/120s step.
    */
   public stepFixed(): void {
+    if (this.destroyed) return;
     this.capturePrevTransforms();
     this.tick += 1;
     this.simTime += FIXED_DT;
@@ -3357,7 +4635,7 @@ export class NeighborhoodSimulation {
     // Advance propagating finite-speed blast shockwaves across the houses
     this.stepShockwaves();
 
-    // Update neighbor hit flashes, impact cooldowns, pre-step velocities & KO timers
+    // Update neighbor hit flashes, impact cooldowns, pre-step velocities, KO timers & corpse cleanup
     for (const nbr of this.neighbors.values()) {
       nbr.preStepVx = nbr.body.velocity.x;
       nbr.preStepVy = nbr.body.velocity.y;
@@ -3373,15 +4651,24 @@ export class NeighborhoodSimulation {
       if (!nbr.alive && nbr.koTimer > 0) {
         nbr.koTimer = Math.max(0, nbr.koTimer - FIXED_DT);
       }
+      if (!nbr.alive && nbr.koTimer <= 0 && !nbr.corpseRemoved) {
+        nbr.corpseRemoved = true;
+        Matter.Composite.remove(this.world, nbr.body);
+        this.bodyLookup.delete(nbr.body.id);
+      }
       // Out-of-bounds KO (e.g. blasted off map)
       if (nbr.alive && (nbr.body.position.x < -120 || nbr.body.position.x > WORLD_WIDTH + 120 || nbr.body.position.y > GROUND_Y + 180)) {
         this.damageNeighbor(nbr.id, nbr.hp, 'RING OUT!');
       }
     }
 
-    // Decay block stress, tick sizzling TNT chain fuses, monitor perched rolling boulders, & cull out-of-bounds blocks
-    let hasSizzlingTnt = false;
+    // Decay block stress/flash, tick sizzling TNT/gas-grill/boiler fuses, monitor rolling boulders & cull OOB blocks
+    let activeFuses = 0;
+    const boilerTopCeiling = Math.min(-120, this.getMinStructureTopY() - 120);
     for (const blk of Array.from(this.blocks.values())) {
+      if (blk.hitFlash > 0) {
+        blk.hitFlash = Math.max(0, blk.hitFlash - FIXED_DT);
+      }
       if (blk.propKind === 'rolling_boulder') {
         blk.boulderPreVx = blk.body.velocity.x;
         blk.boulderPreVy = blk.body.velocity.y;
@@ -3425,7 +4712,7 @@ export class NeighborhoodSimulation {
 
       if (blk.isStatic) continue;
       if (blk.tntFuse !== undefined && blk.tntFuse > 0) {
-        hasSizzlingTnt = true;
+        activeFuses += 1;
         blk.tntFuse -= FIXED_DT;
         if (blk.tntFuse <= 0) {
           const pos = { x: blk.body.position.x, y: blk.body.position.y };
@@ -3439,12 +4726,35 @@ export class NeighborhoodSimulation {
         }
       }
 
+      // Interactive Propane BBQ Gas Grill: short pressurized hiss then PROPANE BOOM!
+      if (blk.grillFuse !== undefined && blk.grillFuse > 0) {
+        activeFuses += 1;
+        blk.grillFuse -= FIXED_DT;
+        if (blk.grillFuse <= 0) {
+          const pos = { x: blk.body.position.x, y: blk.body.position.y };
+          this.spawnBlockDebris(blk, pos);
+          this.removeBlock(blk.id);
+          this.applyRadialExplosion(
+            pos,
+            GAS_GRILL_BLAST.radius,
+            GAS_GRILL_BLAST.damage,
+            GAS_GRILL_BLAST.force,
+            'cannon',
+            {
+              text: GAS_GRILL_BLAST.label,
+              color: GAS_GRILL_BLAST.color,
+            }
+          );
+          continue;
+        }
+      }
+
       // Pressurized Steam Boiler: hisses briefly, then rockets straight up through ceilings before bursting!
       if (blk.boilerFuse !== undefined && blk.boilerFuse > 0) {
-        hasSizzlingTnt = true;
+        activeFuses += 1;
         blk.boilerFuse -= FIXED_DT;
         Matter.Body.setVelocity(blk.body, {
-          x: (Math.random() - 0.5) * 2.2,
+          x: (this.matchRng() - 0.5) * 2.2,
           y: -1.4,
         });
         if (blk.boilerFuse <= 0) {
@@ -3452,7 +4762,7 @@ export class NeighborhoodSimulation {
           blk.boilerLaunching = true;
           blk.boilerFlightTime = 0.44;
           Matter.Body.setVelocity(blk.body, {
-            x: (Math.random() - 0.5) * 2.0,
+            x: (this.matchRng() - 0.5) * 2.0,
             y: -21.5,
           });
         }
@@ -3460,7 +4770,7 @@ export class NeighborhoodSimulation {
       }
 
       if (blk.boilerLaunching) {
-        hasSizzlingTnt = true;
+        activeFuses += 1;
         blk.boilerFlightTime = (blk.boilerFlightTime ?? 0) - FIXED_DT;
         Matter.Body.setVelocity(blk.body, {
           x: blk.body.velocity.x * 0.94,
@@ -3475,7 +4785,7 @@ export class NeighborhoodSimulation {
             this.damageBlock(other, 46, { x: blk.body.position.x, y: blk.body.position.y - blk.h * 0.5 });
           }
         }
-        if ((blk.boilerFlightTime ?? 0) <= 0 || blk.body.position.y < -120) {
+        if ((blk.boilerFlightTime ?? 0) <= 0 || blk.body.position.y < boilerTopCeiling) {
           const pos = { x: blk.body.position.x, y: blk.body.position.y };
           this.spawnBlockDebris(blk, pos);
           this.removeBlock(blk.id);
@@ -3656,7 +4966,7 @@ export class NeighborhoodSimulation {
       }
     }
 
-    // Apply wind force, gravity scale, aerodynamics, Magnus spin lift & fuse timers
+    // Apply wind force, gravity scale, aerodynamics, Magnus spin lift, vortex physics & fuse timers
     for (const proj of Array.from(this.projectiles.values())) {
       proj.age += FIXED_DT;
       proj.preStepVx = proj.body.velocity.x;
@@ -3667,20 +4977,19 @@ export class NeighborhoodSimulation {
         proj.smashCooldown = Math.max(0, proj.smashCooldown - FIXED_DT);
       }
 
-      // Re-enable collisions with own house once projectile has cleared its house footprint
+      // Re-enable collisions with own house once projectile has cleared its house footprint (using cached map spec!)
       if (!proj.exitedOwnHouse) {
         const px = proj.body.position.x;
         const py = proj.body.position.y;
-        const ownSpec = getHouseMapSpec(
-          proj.team === 'left' ? this.leftMapId : this.rightMapId,
-          proj.team === 'left' ? this.leftProceduralSeed : this.rightProceduralSeed
-        );
+        const ownSpec = proj.team === 'left' ? this.leftMapSpec : this.rightMapSpec;
         const halfW = ownSpec.footprintWidth * 0.5 + 54;
         const topClearY = GROUND_Y - ownSpec.footprintHeight - 60;
+        const movingBackward =
+          proj.team === 'left' ? proj.body.velocity.x < -1.0 : proj.body.velocity.x > 1.0;
         const cleared =
           proj.team === 'left'
-            ? px > LEFT_HOUSE_X + halfW || py < topClearY || proj.age > 0.95
-            : px < RIGHT_HOUSE_X - halfW || py < topClearY || proj.age > 0.95;
+            ? px > LEFT_HOUSE_X + halfW || py < topClearY || (proj.age > 0.95 && movingBackward) || proj.age > 1.85
+            : px < RIGHT_HOUSE_X - halfW || py < topClearY || (proj.age > 0.95 && movingBackward) || proj.age > 1.85;
         if (cleared) {
           proj.exitedOwnHouse = true;
           proj.body.collisionFilter.mask = CAT_ALL & ~CAT_DEBRIS;
@@ -3692,8 +5001,71 @@ export class NeighborhoodSimulation {
       const gScale = (spec.gravityScale ?? 1) * anomalyG;
       const wScale = spec.windScale ?? 1;
 
-      // 1. Fireworks Turbo Rocket or Babzooka Lock-On: zero-gravity straight blazing trajectory!
-      if ((proj.weapon === 'firework' || proj.weapon === 'babzooka') && proj.rocketHeading) {
+      // 0. Tactical Magnet Vortex: hovers in place pulling debris, blocks & neighbors inward, then bursts!
+      if (proj.variant === 'vortex') {
+        const gravityCompY = -GRAVITY_Y * 0.001 * proj.body.mass;
+        Matter.Body.applyForce(proj.body, proj.body.position, { x: 0, y: gravityCompY });
+        Matter.Body.setVelocity(proj.body, {
+          x: proj.body.velocity.x * 0.72,
+          y: proj.body.velocity.y * 0.72,
+        });
+        Matter.Body.setAngularVelocity(proj.body, 0.34);
+
+        const vPos = proj.body.position;
+        for (const blk of this.blocks.values()) {
+          if (blk.isStatic || blk.isLandscape) continue;
+          const f = computeMagnetPullForce(blk.body.position, vPos, blk.body.mass);
+          if (f.x !== 0 || f.y !== 0) {
+            Matter.Body.applyForce(blk.body, blk.body.position, f);
+          }
+        }
+        for (const deb of this.debris) {
+          const f = computeMagnetPullForce(deb.body.position, vPos, deb.body.mass);
+          if (f.x !== 0 || f.y !== 0) {
+            Matter.Body.applyForce(deb.body, deb.body.position, f);
+          }
+        }
+        for (const nbr of this.neighbors.values()) {
+          if (!nbr.alive) continue;
+          const f = computeMagnetPullForce(nbr.body.position, vPos, nbr.body.mass);
+          if (f.x !== 0 || f.y !== 0) {
+            Matter.Body.applyForce(nbr.body, nbr.body.position, { x: f.x * 0.55, y: f.y * 0.55 });
+          }
+        }
+
+        proj.vortexPulseAccum = (proj.vortexPulseAccum ?? 0) + FIXED_DT;
+        if (proj.vortexPulseAccum >= 0.24) {
+          proj.vortexPulseAccum = 0;
+          this.pushEvent({
+            type: 'magnet_pull',
+            x: vPos.x,
+            y: vPos.y,
+            radius: MAGNET_VORTEX_RADIUS,
+            team: proj.team,
+            weapon: 'magnet',
+            intensity: 0.9,
+            color: '#8b5cf6',
+          });
+        }
+
+        proj.vortexTimer = (proj.vortexTimer ?? MAGNET_VORTEX_DURATION) - FIXED_DT;
+        if (proj.vortexTimer <= 0) {
+          this.pushEvent({
+            type: 'magnet_burst',
+            x: vPos.x,
+            y: vPos.y,
+            radius: 132,
+            team: proj.team,
+            weapon: 'magnet',
+            intensity: 1.35,
+            text: 'MAGNET BURST!',
+            color: '#8b5cf6',
+          });
+          this.detonateProjectile(proj);
+          continue;
+        }
+      } else if ((proj.weapon === 'firework' || proj.weapon === 'babzooka') && proj.rocketHeading) {
+        // 1. Fireworks Turbo Rocket or Babzooka Lock-On: zero-gravity straight blazing trajectory!
         const lockSpeed = proj.weapon === 'babzooka' ? 29 : 27;
         Matter.Body.setVelocity(proj.body, {
           x: proj.rocketHeading.x * lockSpeed,
@@ -3717,7 +5089,16 @@ export class NeighborhoodSimulation {
         const windForceX = this.wind * 0.000028 * wScale * proj.body.mass;
         Matter.Body.applyForce(proj.body, proj.body.position, { x: windForceX, y: 0 });
 
-        // Aerodynamic weathercocking pitch alignment for finned rockets, flares, bullets & winged birds
+        // Keep Steerable Firework's live steering arrow updated while awaiting player tap/trigger
+        if (proj.weapon === 'firework' && !proj.abilityUsed && !proj.isMini) {
+          proj.steerAngle = computeFireworkSteerHeading(
+            proj.body.position,
+            proj.body.velocity,
+            proj.team
+          ).angle;
+        }
+
+        // Aerodynamic weathercocking pitch alignment for finned rockets, flares, bullets, drills & winged birds
         if (proj.weapon === 'firework' || (proj.weapon === 'donkey' && proj.variant === 'flare')) {
           Matter.Body.setAngularVelocity(
             proj.body,
@@ -3729,7 +5110,12 @@ export class NeighborhoodSimulation {
               Math.PI / 2
             )
           );
-        } else if (proj.weapon === 'bird' || proj.weapon === 'sniper' || proj.weapon === 'babzooka') {
+        } else if (
+          proj.weapon === 'bird' ||
+          proj.weapon === 'sniper' ||
+          proj.weapon === 'babzooka' ||
+          proj.weapon === 'mole'
+        ) {
           Matter.Body.setAngularVelocity(
             proj.body,
             computeAerodynamicAngularVelocity(
@@ -3763,20 +5149,62 @@ export class NeighborhoodSimulation {
         }
       }
 
-      // AI mid-air special ability triggers for weapons that have active specials!
+      // 4. Boom-Cow accelerating fuse tick-tock telegraphing!
+      if (proj.weapon === 'cow' && proj.fuseRemaining > 0 && !proj.detonated) {
+        proj.fuseTickAccum = (proj.fuseTickAccum ?? 0) + FIXED_DT;
+        const tickInterval = computeFuseTickInterval(proj.fuseRemaining);
+        if (proj.fuseTickAccum >= tickInterval) {
+          proj.fuseTickAccum = 0;
+          this.pushEvent({
+            type: 'fuse_tick',
+            x: proj.body.position.x,
+            y: proj.body.position.y,
+            team: proj.team,
+            weapon: 'cow',
+            intensity: proj.fuseRemaining <= 1.0 ? 1.0 : 0.6,
+          });
+        }
+      }
+
+      // Smart AI mid-flight special ability triggers!
       if (
         this.config.aiTeams[proj.team] &&
         proj.abilityChargesLeft > 0 &&
         !proj.isMini &&
-        ((proj.weapon === 'cannon' && proj.age > 0.85) ||
-          (proj.weapon === 'firework' && proj.age > 0.82) ||
-          (proj.weapon === 'banana' && proj.age > 0.92) ||
-          (proj.weapon === 'bird' && proj.age > 0.75 && proj.body.velocity.y > 2.5 && proj.abilityChargesLeft > 2))
+        proj.variant !== 'vortex'
       ) {
-        this.triggerActiveAbility(proj.team);
+        const aiTrig = shouldAiTriggerMidFlightAbility(
+          {
+            id: proj.id,
+            weapon: proj.weapon,
+            team: proj.team,
+            x: proj.body.position.x,
+            y: proj.body.position.y,
+            vx: proj.body.velocity.x,
+            vy: proj.body.velocity.y,
+            angle: proj.body.angle,
+            radius: proj.radius,
+            fuseRemaining: proj.fuseRemaining,
+            abilityUsed: proj.abilityUsed,
+            abilityChargesLeft: proj.abilityChargesLeft,
+            bounces: proj.bounces,
+            armedToExplode: proj.armedToExplode,
+            variant: proj.variant,
+            isMini: proj.isMini,
+            boosted: proj.boosted,
+            age: proj.age,
+            steerAngle: proj.steerAngle,
+          },
+          this.aiShotPlan,
+          this.aiDifficulty,
+          this.matchRng
+        );
+        if (aiTrig.trigger) {
+          this.triggerActiveAbility(proj.team, aiTrig.steerTarget);
+        }
       }
 
-      if (proj.fuseRemaining > 0) {
+      if (proj.fuseRemaining > 0 && proj.variant !== 'vortex') {
         proj.fuseRemaining -= FIXED_DT;
         if (proj.fuseRemaining <= 0) {
           if (proj.weapon === 'donkey' && proj.variant === 'flare') {
@@ -3799,7 +5227,13 @@ export class NeighborhoodSimulation {
         proj.body.position.y > GROUND_Y + 200
       ) {
         this.removeProjectile(proj.id);
-      } else if (proj.age > 1.8 && speed < 0.35 && proj.variant !== 'singing' && proj.variant !== 'donkey') {
+      } else if (
+        proj.age > 1.8 &&
+        speed < 0.35 &&
+        proj.variant !== 'singing' &&
+        proj.variant !== 'donkey' &&
+        proj.variant !== 'vortex'
+      ) {
         if (proj.weapon === 'holy') {
           this.triggerHolyChoir(proj);
         } else {
@@ -3814,12 +5248,27 @@ export class NeighborhoodSimulation {
     // Step Matter.js physics at exact 120Hz (8.333ms)
     Matter.Engine.update(this.engine, FIXED_DT * 1000);
 
-    // Move drifting Sky Surprises (Hot-Air Balloons & Parachute Airdrops) and check pickups + Arena Gadgets
+    // Track structural motion once per tick so renderer wallpaper/ornament caches invalidate automatically
+    if (this.settleGrace <= 0) {
+      for (const blk of this.blocks.values()) {
+        if (blk.isStatic) continue;
+        const prev = this.prevPos.get(blk.id);
+        if (!prev) continue;
+        const dx = blk.body.position.x - prev.x;
+        const dy = blk.body.position.y - prev.y;
+        const da = Math.abs(blk.body.angle - prev.angle);
+        if (dx * dx + dy * dy > 1.0 || da > 0.02) {
+          this.structureVersion += 1;
+          break;
+        }
+      }
+    }
+
+    // Step Moving Trampoline Shields & check swept deflections, Sky Surprises, Arena Gadgets & Mystery Boxes
+    this.checkTrampolineShields();
     this.stepSkySurprises();
     this.checkArenaGadgets();
     this.checkSkySurprisePickups();
-
-    // Check stationary Mystery Box pass-through pickups (zero movement, instant collect, no respawn)
     this.checkMysteryBoxPickups();
 
     // Update neighbor spring-pendulum torso balance & landing squash-and-stretch
@@ -3854,10 +5303,14 @@ export class NeighborhoodSimulation {
 
     // Turn state machine
     if (this.phase === 'aiming') {
-      this.turnTimer = Math.max(0, this.turnTimer - FIXED_DT);
-      if (this.turnTimer <= 0) {
-        // Auto-pass turn if timer runs out
-        this.advanceTurn();
+      if (this.turnTimeLimit > 0) {
+        this.turnTimer = Math.max(0, this.turnTimer - FIXED_DT);
+        if (this.turnTimer <= 0) {
+          // Auto-pass turn if timer runs out
+          this.advanceTurn();
+        }
+      } else {
+        this.turnTimer = 0;
       }
     } else if (this.phase === 'ai_thinking') {
       this.aiThinkTimer -= FIXED_DT;
@@ -3888,51 +5341,60 @@ export class NeighborhoodSimulation {
       if (
         this.projectiles.size === 0 &&
         this.shockwaves.length === 0 &&
-        !hasSizzlingTnt
+        activeFuses === 0
       ) {
         this.phase = 'settling';
-        this.settleTimer = 0.78;
+        this.settleTimer = DEFAULT_SETTLE_MIN_SECONDS;
         this.settleElapsed = 0;
       }
     } else if (this.phase === 'settling') {
       this.settleElapsed += FIXED_DT;
-      // Keep watching while rolling boulders, falling beams, or tumbling neighbors finish colliding!
-      let activeRollingBoulder = false;
+      let maxRollingBoulderSpeed = 0;
+      let maxStructuralBlockSpeed = 0;
       for (const blk of this.blocks.values()) {
-        if (
-          blk.propKind === 'rolling_boulder' &&
-          blk.boulderActive &&
-          Math.hypot(blk.body.velocity.x, blk.body.velocity.y) > 1.25
-        ) {
-          activeRollingBoulder = true;
-          break;
+        if (blk.isStatic) continue;
+        const spd = Math.hypot(blk.body.velocity.x, blk.body.velocity.y);
+        if (blk.propKind === 'rolling_boulder' && blk.boulderActive) {
+          if (spd > maxRollingBoulderSpeed) maxRollingBoulderSpeed = spd;
+        } else if (spd > maxStructuralBlockSpeed) {
+          maxStructuralBlockSpeed = spd;
         }
       }
-      if (activeRollingBoulder && this.settleElapsed < 3.8 && this.settleTimer < 0.45) {
-        this.settleTimer = 0.45;
-      } else if (this.settleElapsed < 1.85) {
-        let activeMotion = false;
-        for (const nbr of this.neighbors.values()) {
-          if (nbr.alive && Math.hypot(nbr.body.velocity.x, nbr.body.velocity.y) > 1.8) {
-            activeMotion = true;
-            break;
-          }
-        }
-        if (!activeMotion) {
-          for (const blk of this.blocks.values()) {
-            if (Math.hypot(blk.body.velocity.x, blk.body.velocity.y) > 2.8) {
-              activeMotion = true;
-              break;
-            }
-          }
-        }
-        if (activeMotion && this.settleTimer < 0.32) {
-          this.settleTimer = 0.32;
-        }
+      let maxAliveNeighborSpeed = 0;
+      for (const nbr of this.neighbors.values()) {
+        if (!nbr.alive) continue;
+        const spd = Math.hypot(nbr.body.velocity.x, nbr.body.velocity.y);
+        if (spd > maxAliveNeighborSpeed) maxAliveNeighborSpeed = spd;
       }
-      this.settleTimer -= FIXED_DT;
-      if (this.settleTimer <= 0) {
-        const winner = evaluateVictory(Array.from(this.neighbors.values()));
+      let maxDebrisSpeed = 0;
+      for (const deb of this.debris) {
+        const spd = Math.hypot(deb.body.velocity.x, deb.body.velocity.y);
+        if (spd > maxDebrisSpeed) maxDebrisSpeed = spd;
+      }
+
+      const decision = evaluateSettleStep(
+        {
+          activeProjectiles: this.projectiles.size,
+          activeShockwaves: this.shockwaves.length,
+          activeFuses,
+          maxRollingBoulderSpeed,
+          maxAliveNeighborSpeed,
+          maxStructuralBlockSpeed,
+          maxDebrisSpeed,
+        },
+        this.settleElapsed,
+        this.settleTimer,
+        FIXED_DT,
+        DEFAULT_SETTLE_HARD_TIMEOUT
+      );
+
+      if (decision.action === 'reenter_flying') {
+        this.phase = 'flying';
+        this.settleTimer = 0;
+      } else if (decision.action === 'continue') {
+        this.settleTimer = decision.nextSettleTimer;
+      } else {
+        const winner = this.checkVictoryNow();
         if (winner) {
           this.finishMatch(winner);
         } else {
@@ -3943,17 +5405,33 @@ export class NeighborhoodSimulation {
   }
 
   private advanceTurn(): void {
-    const earnedExtraTurn = this.extraTurnTeam === this.activeTeam;
-    this.extraTurnTeam = null;
-    if (!earnedExtraTurn) {
+    const earlyWinner = this.checkVictoryNow();
+    if (earlyWinner) {
+      this.finishMatch(earlyWinner);
+      return;
+    }
+
+    const earnedExtraTurn = this.extraTurnCount[this.activeTeam] > 0;
+    if (earnedExtraTurn) {
+      this.extraTurnCount[this.activeTeam] -= 1;
+    } else {
       this.activeTeam = this.activeTeam === 'left' ? 'right' : 'left';
     }
     this.turnNumber += 1;
-    this.turnTimer = TURN_TIME_LIMIT;
+    this.turnTimer = this.turnTimeLimit;
     this.aimPreview = null;
-    this.wind = nextWindValue(this.wind, Math.random());
+    this.aiShotPlan = null;
+    this.wind = computeWindForMode(this.wind, this.windMode, this.turnNumber, this.matchRng());
 
-    // Advance dynamic Neighborhood Anomaly timer & trigger rotating mid-match sky events!
+    // Decrement Moving Trampoline Shield turn durations
+    for (let i = this.trampolineShields.length - 1; i >= 0; i--) {
+      this.trampolineShields[i].turnsLeft -= 1;
+      if (this.trampolineShields[i].turnsLeft <= 0) {
+        this.trampolineShields.splice(i, 1);
+      }
+    }
+
+    // Advance dynamic Neighborhood Anomaly timer & trigger rotating mid-match sky events (chaotic mode)!
     let newAnomalyLabel: string | null = null;
     if (this.activeAnomaly) {
       this.activeAnomaly = {
@@ -3962,14 +5440,22 @@ export class NeighborhoodSimulation {
       };
       if (this.activeAnomaly.turnsLeft <= 0) {
         this.activeAnomaly = null;
+        this.arenaGadgets = [];
       }
     }
-    if (!this.activeAnomaly && this.turnNumber >= 3 && (this.turnNumber - 3) % 4 === 0) {
+    if (
+      this.powerUpsMode === 'chaotic' &&
+      !this.activeAnomaly &&
+      this.turnNumber >= 3 &&
+      (this.turnNumber - 3) % 4 === 0
+    ) {
       const nextAnomaly = pickNeighborhoodAnomaly(this.matchRng, this.lastAnomalyKind ?? undefined);
       this.lastAnomalyKind = nextAnomaly.kind;
       this.activeAnomaly = nextAnomaly;
       newAnomalyLabel = nextAnomaly.name;
-      if (nextAnomaly.kind !== 'moon_gravity') {
+      if (nextAnomaly.kind === 'moon_gravity') {
+        this.arenaGadgets = [];
+      } else {
         this.arenaGadgets = generateArenaGadgets(
           this.matchRng,
           this.landscapeClearY,
@@ -3987,12 +5473,66 @@ export class NeighborhoodSimulation {
       });
     }
 
-    // Refresh drifting Sky Surprises every 2 turns (up to 2 active in the valley sky at once)
-    if (this.turnNumber % 2 === 1 && this.skySurprises.length < 2) {
+    // Refresh drifting Sky Surprises every 2 turns in chaotic mode (up to 2 active in the valley sky at once)
+    if (this.powerUpsMode === 'chaotic' && this.turnNumber % 2 === 1 && this.skySurprises.length < 2) {
       const kind = this.matchRng() < 0.62 ? 'balloon' : 'parachute';
       const freshSky = createSkySurprise(this.matchRng, `sky_${this.nextEntityUid++}`, kind, this.landscapeClearY);
       this.skySurprises.push(freshSky);
       this.skyBaseY.set(freshSky.id, freshSky.y);
+    }
+
+    // Sudden Death escalation: foundation tremors + storm lightning strikes to break late stalemates!
+    if (this.suddenDeathTurn > 0 && this.turnNumber >= this.suddenDeathTurn) {
+      this.suddenDeathActive = true;
+      this.suddenDeathLevel = Math.floor((this.turnNumber - this.suddenDeathTurn) / 2) + 1;
+      const tremorForce = 0.045 + this.suddenDeathLevel * 0.015;
+      this.pushEvent({
+        type: 'quake_rumble',
+        x: WORLD_WIDTH / 2,
+        y: GROUND_Y - 120,
+        intensity: 1.15 + this.suddenDeathLevel * 0.1,
+        text: `SUDDEN DEATH LV.${this.suddenDeathLevel}!`,
+        color: '#ef4444',
+      });
+      const strikeCandidates: BlockEntity[] = [];
+      for (const blk of Array.from(this.blocks.values())) {
+        if (blk.isStatic || blk.isLandscape || blk.isNeutral) continue;
+        const joltX = (this.matchRng() - 0.5) * tremorForce * Math.min(2.4, blk.body.mass * 0.15);
+        const joltY = -tremorForce * 0.65 * Math.min(2.4, blk.body.mass * 0.15);
+        Matter.Body.applyForce(blk.body, blk.body.position, { x: joltX, y: joltY });
+        if (blk.propKind === undefined) {
+          strikeCandidates.push(blk);
+        }
+      }
+      // Target highest structural block on the leading-integrity team (or active side) with lightning!
+      const leftPct = this.computeTeamIntegrityPct('left');
+      const rightPct = this.computeTeamIntegrityPct('right');
+      const strikeTeam: TeamId =
+        leftPct === rightPct ? (this.turnNumber % 2 === 0 ? 'left' : 'right') : leftPct > rightPct ? 'left' : 'right';
+      const teamTargets = strikeCandidates
+        .filter((b) => b.team === strikeTeam)
+        .sort((a, b) => a.body.position.y - b.body.position.y);
+      const chosenStrike = teamTargets[0] ?? strikeCandidates[0] ?? null;
+      const strikePos: Vec2 = chosenStrike
+        ? { x: chosenStrike.body.position.x, y: chosenStrike.body.position.y }
+        : { x: strikeTeam === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X, y: GROUND_Y - 220 };
+      this.pushEvent({
+        type: 'storm_strike',
+        x: strikePos.x,
+        y: strikePos.y,
+        team: strikeTeam,
+        intensity: 1.3,
+        text: 'LIGHTNING STRIKE!',
+        color: '#facc15',
+      });
+      if (chosenStrike) {
+        this.damageBlock(chosenStrike, 44 + this.suddenDeathLevel * 14, strikePos);
+      }
+      const postStormWinner = this.checkVictoryNow();
+      if (postStormWinner) {
+        this.finishMatch(postStormWinner);
+        return;
+      }
     }
 
     this.selectNextActiveNeighbor(this.activeTeam);
@@ -4007,8 +5547,11 @@ export class NeighborhoodSimulation {
     const baseTurnText = earnedExtraTurn
       ? `${TEAM_META[this.activeTeam].name}'s Extra Turn!`
       : `${TEAM_META[this.activeTeam].name}'s Turn`;
-    this.bannerText = newAnomalyLabel ? `${baseTurnText} • ${newAnomalyLabel}` : baseTurnText;
-    this.bannerTimer = newAnomalyLabel ? 2.1 : 1.45;
+    const sdTag = this.suddenDeathActive ? ` • SUDDEN DEATH LV.${this.suddenDeathLevel}` : '';
+    this.bannerText = newAnomalyLabel
+      ? `${baseTurnText} • ${newAnomalyLabel}`
+      : `${baseTurnText}${sdTag}`;
+    this.bannerTimer = newAnomalyLabel || this.suddenDeathActive ? 2.1 : 1.45;
     this.pushEvent({
       type: 'turn_change',
       x: WORLD_WIDTH / 2,
@@ -4022,6 +5565,26 @@ export class NeighborhoodSimulation {
     this.aimPreview = null;
     const leftNeighbors = Array.from(this.neighbors.values()).filter((n) => n.team === 'left');
     const rightNeighbors = Array.from(this.neighbors.values()).filter((n) => n.team === 'right');
+    const leftDestructionPct = Math.max(0, 100 - this.computeTeamIntegrityPct('left'));
+    const rightDestructionPct = Math.max(0, 100 - this.computeTeamIntegrityPct('right'));
+    const leftSurvivors = leftNeighbors.filter((n) => n.alive).length;
+    const rightSurvivors = rightNeighbors.filter((n) => n.alive).length;
+
+    const awards = computePartyAwards({
+      winner,
+      leftDestructionPct,
+      rightDestructionPct,
+      leftSelfDamage: this.selfDamage.left,
+      rightSelfDamage: this.selfDamage.right,
+      leftCratesBroken: this.cratesBroken.left,
+      rightCratesBroken: this.cratesBroken.right,
+      leftSniperHits: this.sniperHits.left,
+      rightSniperHits: this.sniperHits.right,
+      leftDirectHits: this.directHits.left,
+      rightDirectHits: this.directHits.right,
+      leftSurvivors,
+      rightSurvivors,
+    });
 
     this.matchStats = {
       winner,
@@ -4030,10 +5593,11 @@ export class NeighborhoodSimulation {
       rightShots: this.shotsFired.right,
       leftHits: this.shotsHit.left,
       rightHits: this.shotsHit.right,
-      leftDestructionPct: Math.max(0, 100 - this.computeTeamIntegrityPct('left')),
-      rightDestructionPct: Math.max(0, 100 - this.computeTeamIntegrityPct('right')),
-      leftSurvivors: leftNeighbors.filter((n) => n.alive).length,
-      rightSurvivors: rightNeighbors.filter((n) => n.alive).length,
+      leftDestructionPct,
+      rightDestructionPct,
+      leftSurvivors,
+      rightSurvivors,
+      awards,
     };
 
     this.pushEvent({
@@ -4048,7 +5612,13 @@ export class NeighborhoodSimulation {
   private computeTeamBlockHp(team: TeamId): number {
     let total = 0;
     for (const blk of this.blocks.values()) {
-      if (blk.team === team && !blk.isStatic && !blk.isLandscape && blk.propKind !== 'rolling_boulder') {
+      if (
+        blk.team === team &&
+        !blk.isStatic &&
+        !blk.isLandscape &&
+        !blk.isNeutral &&
+        blk.propKind !== 'rolling_boulder'
+      ) {
         total += Math.max(0, blk.hp);
       }
     }
@@ -4057,7 +5627,7 @@ export class NeighborhoodSimulation {
 
   private computeTeamIntegrityPct(team: TeamId): number {
     const base = Math.max(1, this.initialHouseHp[team]);
-    return Math.round((this.computeTeamBlockHp(team) / base) * 100);
+    return Math.min(100, Math.max(0, Math.round((this.computeTeamBlockHp(team) / base) * 100)));
   }
 
   private capturePrevTransforms(): void {
@@ -4107,10 +5677,8 @@ export class NeighborhoodSimulation {
     if (!prev || alpha >= 0.999) {
       return { x: currX, y: currY, angle: currAngle };
     }
-    // Shortest angular interpolation
-    let da = currAngle - prev.angle;
-    while (da > Math.PI) da -= Math.PI * 2;
-    while (da < -Math.PI) da += Math.PI * 2;
+    // O(1) shortest angular interpolation via wrapAngleRad
+    const da = wrapAngleRad(currAngle - prev.angle);
     return {
       x: prev.x + (currX - prev.x) * alpha,
       y: prev.y + (currY - prev.y) * alpha,
@@ -4130,6 +5698,7 @@ export class NeighborhoodSimulation {
         propKind: blk.propKind,
         isStatic: blk.isStatic,
         isLandscape: blk.isLandscape,
+        isNeutral: blk.isNeutral,
         x: t.x,
         y: t.y,
         w: blk.w,
@@ -4142,9 +5711,11 @@ export class NeighborhoodSimulation {
         fractureSide: blk.fractureSide,
         stress: blk.stress,
         tntFuse: blk.tntFuse,
+        grillFuse: blk.grillFuse,
         boilerFuse: blk.boilerFuse,
         boilerLaunching: blk.boilerLaunching,
         boulderActive: blk.boulderActive,
+        hitFlash: blk.hitFlash > 0 ? blk.hitFlash : undefined,
       });
     }
 
@@ -4216,6 +5787,7 @@ export class NeighborhoodSimulation {
         isMini: proj.isMini,
         boosted: proj.boosted,
         age: proj.age,
+        steerAngle: proj.steerAngle,
       });
     }
 
@@ -4231,7 +5803,7 @@ export class NeighborhoodSimulation {
       activeNeighborName: activeNbr?.name ?? TEAM_META[this.activeTeam].name,
       phase: this.phase,
       wind: this.wind,
-      turnTimer: Math.ceil(this.turnTimer),
+      turnTimer: this.turnTimeLimit <= 0 ? 0 : Math.ceil(this.turnTimer),
       selectedWeapon: this.selectedWeapon,
       ammo: {
         left: { ...this.ammo.left },
@@ -4265,8 +5837,8 @@ export class NeighborhoodSimulation {
       rightIntegrityPct: this.computeTeamIntegrityPct('right'),
       leftMapId: this.leftMapId,
       rightMapId: this.rightMapId,
-      leftMapName: getHouseMapSpec(this.leftMapId, this.leftProceduralSeed).name,
-      rightMapName: getHouseMapSpec(this.rightMapId, this.rightProceduralSeed).name,
+      leftMapName: this.leftMapSpec.name,
+      rightMapName: this.rightMapSpec.name,
       leftProceduralSeed: this.leftProceduralSeed,
       rightProceduralSeed: this.rightProceduralSeed,
       worldMode: this.worldMode,
@@ -4279,9 +5851,17 @@ export class NeighborhoodSimulation {
       bannerText: this.bannerText,
       activeAnomaly: this.activeAnomaly ? { ...this.activeAnomaly } : null,
       pendingSuperWeapon: {
-        left: this.pendingSuperWeapon.left,
-        right: this.pendingSuperWeapon.right,
+        left: this.getPendingSuperWeapon('left'),
+        right: this.getPendingSuperWeapon('right'),
       },
+      turnOrder: this.turnOrder,
+      overchargeTeam: {
+        left: this.overchargeTeam.left,
+        right: this.overchargeTeam.right,
+      },
+      suddenDeathActive: this.suddenDeathActive,
+      suddenDeathLevel: this.suddenDeathLevel,
+      neutralStructureId: this.neutralStructureId,
       stats: this.matchStats,
     };
 
@@ -4301,6 +5881,7 @@ export class NeighborhoodSimulation {
 
     const arenaGadgets: ArenaGadgetState[] = this.arenaGadgets.map((g) => ({ ...g }));
     const skySurprises: SkySurpriseState[] = this.skySurprises.map((s) => ({ ...s }));
+    const trampolineShields: TrampolineShieldState[] = this.trampolineShields.map((sh) => ({ ...sh }));
 
     return {
       tick: this.tick,
@@ -4313,6 +5894,24 @@ export class NeighborhoodSimulation {
       mysteryBoxes,
       arenaGadgets,
       skySurprises,
+      trampolineShields,
+      structureVersion: this.structureVersion,
+      lastShotPull: {
+        left: this.lastShotPull.left
+          ? {
+              origin: { ...this.lastShotPull.left.origin },
+              pull: { ...this.lastShotPull.left.pull },
+              weapon: this.lastShotPull.left.weapon,
+            }
+          : null,
+        right: this.lastShotPull.right
+          ? {
+              origin: { ...this.lastShotPull.right.origin },
+              pull: { ...this.lastShotPull.right.pull },
+              weapon: this.lastShotPull.right.weapon,
+            }
+          : null,
+      },
       aim: this.aimPreview ? { ...this.aimPreview } : null,
       hud,
     };

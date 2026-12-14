@@ -1,4 +1,4 @@
-import { GROUND_Y, LEFT_HOUSE_X, RIGHT_HOUSE_X } from './constants.ts';
+import { GROUND_Y, LEFT_HOUSE_X, RIGHT_HOUSE_X, WORLD_WIDTH } from './constants.ts';
 import type {
   PowerUpKind,
   TeamId,
@@ -96,15 +96,29 @@ export function computeGustShiftWind(
 
 /**
  * Spawns an animated Moving Trampoline Shield positioned symmetrically in front of the earning team's house!
+ * Supports optional live `outerEdgeX` (or uncapped `houseFootprintWidth`) so colossal 1400px compounds never
+ * swallow the shield inside their walls.
  */
 export function createTrampolineShield(
   team: TeamId,
   houseFootprintWidth: number,
-  id: string
+  id: string,
+  outerEdgeX?: number
 ): TrampolineShieldState {
-  const halfW = Math.min(540, Math.max(300, houseFootprintWidth * 0.5));
-  const offset = halfW + 115;
-  const x = team === 'left' ? LEFT_HOUSE_X + offset : RIGHT_HOUSE_X - offset;
+  const halfW = Math.max(240, houseFootprintWidth * 0.5);
+  const rawX =
+    outerEdgeX !== undefined
+      ? team === 'left'
+        ? outerEdgeX + 115
+        : outerEdgeX - 115
+      : team === 'left'
+        ? LEFT_HOUSE_X + halfW + 115
+        : RIGHT_HOUSE_X - halfW - 115;
+  const midX = WORLD_WIDTH / 2;
+  const x =
+    team === 'left'
+      ? Math.round(Math.min(midX - 120, Math.max(LEFT_HOUSE_X + 260, rawX)))
+      : Math.round(Math.max(midX + 120, Math.min(RIGHT_HOUSE_X - 260, rawX)));
   const baseY = GROUND_Y - 310;
   return {
     id,
@@ -133,7 +147,8 @@ export function stepTrampolineShield(shield: TrampolineShieldState, dt: number):
 }
 
 /**
- * Checks whether an incoming enemy projectile hits a team's Moving Trampoline Shield and returns its
+ * Checks whether an incoming enemy projectile (swept from `prevPos` to `projPos` so high-speed
+ * Sniper rounds cannot tunnel through) hits a team's Moving Trampoline Shield and returns its
  * deflected velocity bouncing it right back across the yard!
  */
 export function computeTrampolineDeflection(
@@ -141,7 +156,8 @@ export function computeTrampolineDeflection(
   projRadius: number,
   projVel: Vec2,
   projTeam: TeamId,
-  shield: TrampolineShieldState
+  shield: TrampolineShieldState,
+  prevPos?: Vec2
 ): { hit: boolean; newPos: Vec2; newVel: Vec2 } | null {
   // Only deflects incoming enemy projectiles (friendly shots pass freely outward!)
   if (projTeam === shield.team) return null;
@@ -153,9 +169,53 @@ export function computeTrampolineDeflection(
 
   const halfW = shield.width * 0.5 + projRadius + 4;
   const halfH = shield.height * 0.5 + projRadius + 4;
-  const dx = projPos.x - shield.x;
-  const dy = projPos.y - shield.y;
-  if (Math.abs(dx) > halfW || Math.abs(dy) > halfH) return null;
+
+  // Swept segment (p0 -> p1) vs expanded AABB centered at (shield.x, shield.y)
+  const p0 = prevPos ?? projPos;
+  const x0 = p0.x - shield.x;
+  const y0 = p0.y - shield.y;
+  const x1 = projPos.x - shield.x;
+  const y1 = projPos.y - shield.y;
+  const sdx = x1 - x0;
+  const sdy = y1 - y0;
+
+  let tMin = 0;
+  let tMax = 1;
+
+  if (Math.abs(sdx) < 1e-6) {
+    if (Math.abs(x0) > halfW) return null;
+  } else {
+    let tx1 = (-halfW - x0) / sdx;
+    let tx2 = (halfW - x0) / sdx;
+    if (tx1 > tx2) {
+      const tmp = tx1;
+      tx1 = tx2;
+      tx2 = tmp;
+    }
+    tMin = Math.max(tMin, tx1);
+    tMax = Math.min(tMax, tx2);
+    if (tMin > tMax) return null;
+  }
+
+  if (Math.abs(sdy) < 1e-6) {
+    if (Math.abs(y0) > halfH) return null;
+  } else {
+    let ty1 = (-halfH - y0) / sdy;
+    let ty2 = (halfH - y0) / sdy;
+    if (ty1 > ty2) {
+      const tmp = ty1;
+      ty1 = ty2;
+      ty2 = tmp;
+    }
+    tMin = Math.max(tMin, ty1);
+    tMax = Math.min(tMax, ty2);
+    if (tMin > tMax) return null;
+  }
+
+  if (tMin < 0 || tMin > 1) return null;
+
+  const hitY = p0.y + sdy * tMin;
+  const dy = hitY - shield.y;
 
   const outDir = shield.team === 'left' ? 1 : -1;
   const speed = Math.max(15, Math.min(28, Math.hypot(projVel.x, projVel.y) * 1.12));
@@ -168,7 +228,7 @@ export function computeTrampolineDeflection(
     hit: true,
     newPos: {
       x: shield.x + outDir * (halfW + 6),
-      y: projPos.y,
+      y: hitY,
     },
     newVel: { x: newVx, y: newVy },
   };

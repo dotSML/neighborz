@@ -6,31 +6,65 @@ import {
   NEIGHBOR_MAX_HP,
   RIGHT_HOUSE_X,
   TEAM_META,
+  WEAPONS,
   WORLD_HEIGHT,
   WORLD_WIDTH,
-} from './constants';
+} from './constants.ts';
 import {
   getHouseBlueprint,
   getHouseMapSpec,
   getHouseWallpaperRects,
   getNeighborBlueprints,
-} from './houseBlueprints';
-import type { ParticlePool } from './particles';
-import { WORLD_BIOMES } from './proceduralWorld';
+} from './houseBlueprints.ts';
+import type { ParticlePool } from './particles.ts';
+import { WORLD_BIOMES } from './proceduralWorld.ts';
 import {
-  CAMERA_MIN_ZOOM_MULT,
-  CAMERA_ZOOM_STEP,
-  type CameraFocusPreset,
-  clampCameraPanTarget,
-  clampCameraZoomMult,
-  computeCameraFocusTarget,
+  type CameraDirectorState,
+  type CameraStatusSnapshot,
+  type ExtendedCameraFocusPreset,
+  computeResponsiveFitZoom,
+  createCameraDirectorState,
+  directorAddTrauma,
+  directorFocusPreset,
+  directorPanByScreenDelta,
+  directorSetAutoCam,
+  directorSetPeekMap,
+  directorSetReducedShake,
+  directorZoomAtPoint,
+  directorZoomByStep,
+  getDirectorStatus,
+  notifyCameraEvent,
+  resetCameraDirector,
+  stepCameraDirector,
+} from './render/camera.ts';
+import {
+  computeZoomLabelScale,
+  drawAerialHaze,
+  drawAmbientBiomeParticles,
+  drawBlastFlashes,
+  drawBonusCrateProp,
+  drawBonusProjectile,
+  drawGasGrillProp,
+  drawGroundedContactShadow,
+  drawHeldWeaponProp,
+  drawKoDizzyStars,
+  drawLastShotGhostArc,
+  drawOffscreenProjectileIndicators,
+  drawScreenExposureFlash,
+  drawShooterNameplateAndArrow,
+  drawShooterSpotlight,
+  drawSlingshotSnapBack,
+  drawTrampolineShield,
+  drawWindStreaks,
+} from './render/drawExtras.ts';
+import {
+  type VisibleWallpaperSpan,
   computeSlingshotVelocity,
   computeStandingColumnTopY,
   computeSupportedWallpaperSpans,
-  computeZoomAroundPoint,
   hasStructuralSupportAt,
   predictTrajectory,
-} from './rules';
+} from './rules.ts';
 import type {
   AimPreview,
   ArenaGadgetState,
@@ -42,12 +76,14 @@ import type {
   NeighborState,
   ProjectileState,
   ShockwaveState,
+  SimEvent,
   SkySurpriseState,
   TeamId,
   Vec2,
+  WeaponId,
   WorldBiomeId,
   WorldSnapshot,
-} from './types';
+} from './types.ts';
 
 export interface CameraState {
   cx: number;
@@ -59,11 +95,14 @@ export interface CameraState {
   trauma: number;
   shakeX: number;
   shakeY: number;
+  shakeAngle: number;
   viewportW: number;
   viewportH: number;
 }
 
 export class GameRenderer {
+  public director: CameraDirectorState = createCameraDirectorState();
+
   public camera: CameraState = {
     cx: WORLD_WIDTH / 2,
     cy: WORLD_HEIGHT * 0.56,
@@ -74,6 +113,7 @@ export class GameRenderer {
     trauma: 0,
     shakeX: 0,
     shakeY: 0,
+    shakeAngle: 0,
     viewportW: 1280,
     viewportH: 720,
   };
@@ -95,146 +135,165 @@ export class GameRenderer {
   private cachedSunGrad: CanvasGradient | null = null;
   private scorchMarks: Array<{ x: number; radius: number }> = [];
 
-  // Interactive user zoom & pan camera state (1.0 = full-arena fit overview; up to 3.6x close-up)
-  private userZoomMult = CAMERA_MIN_ZOOM_MULT;
-  private userTargetCx = WORLD_WIDTH / 2;
-  private userTargetCy = GROUND_Y - 380;
-  private lastBaseZoom = 0.42;
-  private lastBaseCy = GROUND_Y - 380;
-  private lastMaxHouseH = 980;
-  private lastLeftHouseH = 960;
-  private lastRightHouseH = 960;
-  private lastActiveNeighborId: string | null = null;
-  private lastTurnNumber = -1;
-  private isPanning = false;
+  // Screen-space & feel transient FX state
+  private screenFlashAlpha = 0;
+  private screenFlashColor = '#ffffff';
+  private slingshotSnapTimer = 0;
+  private slingshotSnapOrigin: Vec2 = { x: 0, y: 0 };
+  private slingshotSnapDir: Vec2 = { x: 1, y: 0 };
+  private allyCheerTeam: TeamId | null = null;
+  private allyCheerTimer = 0;
+
+  // Per-house structural caches keyed by `snap.structureVersion` for 120fps rendering
+  private wallpaperSpanCache = new Map<string, { version: number; spans: VisibleWallpaperSpan[] }>();
+  private supportCacheVersion = new Map<string, number>();
+  private supportCacheValues = new Map<string, boolean>();
+  private viewBounds = { minX: -2600, maxX: WORLD_WIDTH + 2600, minY: -2400, maxY: GROUND_Y + 600 };
+
+  private syncCameraFromDirector(): void {
+    const d = this.director;
+    this.camera.cx = d.cx;
+    this.camera.cy = d.cy;
+    this.camera.zoom = d.zoom;
+    this.camera.targetCx = d.targetCx;
+    this.camera.targetCy = d.targetCy;
+    this.camera.targetZoom = d.targetZoom;
+    this.camera.trauma = d.trauma;
+    this.camera.shakeX = d.shakeX;
+    this.camera.shakeY = d.shakeY;
+    this.camera.shakeAngle = d.shakeAngle;
+    this.camera.viewportW = d.viewportW;
+    this.camera.viewportH = d.viewportH;
+  }
 
   public getUserZoomMult(): number {
-    return this.userZoomMult;
+    return getDirectorStatus(this.director).zoomMult;
+  }
+
+  public getCameraStatus(): CameraStatusSnapshot {
+    return getDirectorStatus(this.director);
   }
 
   public setPanning(active: boolean): void {
-    this.isPanning = active;
+    this.director.isPanning = active;
+  }
+
+  public setAutoCam(enabled: boolean): void {
+    directorSetAutoCam(this.director, enabled);
+    this.syncCameraFromDirector();
+  }
+
+  public setReducedShake(enabled: boolean): void {
+    directorSetReducedShake(this.director, enabled);
+  }
+
+  public setPeekMap(peeking: boolean): void {
+    directorSetPeekMap(this.director, peeking);
   }
 
   public resetUserCamera(): void {
-    this.userZoomMult = CAMERA_MIN_ZOOM_MULT;
-    this.userTargetCx = WORLD_WIDTH / 2;
-    this.userTargetCy = this.lastBaseCy;
-    this.isPanning = false;
+    resetCameraDirector(this.director, null, undefined, false);
+    this.syncCameraFromDirector();
   }
 
-  public zoomAtScreenPoint(factor: number, clientX: number, clientY: number, rect: DOMRect): number {
-    const prevZoom = Math.max(0.1, this.lastBaseZoom * this.userZoomMult);
-    const prevCx = this.userZoomMult > 1.03 ? this.userTargetCx : this.camera.targetCx;
-    const prevCy = this.userZoomMult > 1.03 ? this.userTargetCy : this.camera.targetCy;
-
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
-    const anchorWorldX = (sx - this.camera.viewportW / 2) / prevZoom + prevCx;
-    const anchorWorldY = (sy - this.camera.viewportH / 2) / prevZoom + prevCy;
-
-    const nextMult = clampCameraZoomMult(this.userZoomMult * factor);
-    this.userZoomMult = nextMult;
-
-    if (nextMult <= CAMERA_MIN_ZOOM_MULT) {
-      this.userTargetCx = WORLD_WIDTH / 2;
-      this.userTargetCy = this.lastBaseCy;
-      return this.userZoomMult;
+  public resetCameraImmediate(snap?: WorldSnapshot | null): void {
+    let heights: { left: number; right: number } | undefined;
+    if (snap) {
+      const leftSpec = getHouseMapSpec(snap.hud.leftMapId, snap.hud.leftProceduralSeed, 'left');
+      const rightSpec = getHouseMapSpec(snap.hud.rightMapId, snap.hud.rightProceduralSeed, 'left');
+      heights = {
+        left: leftSpec.footprintHeight ?? 960,
+        right: rightSpec.footprintHeight ?? 960,
+      };
     }
+    resetCameraDirector(this.director, snap ?? null, heights, true);
+    this.screenFlashAlpha = 0;
+    this.slingshotSnapTimer = 0;
+    this.allyCheerTeam = null;
+    this.allyCheerTimer = 0;
+    this.wallpaperSpanCache.clear();
+    this.supportCacheVersion.clear();
+    this.supportCacheValues.clear();
+    this.syncCameraFromDirector();
+  }
 
-    const nextZoom = this.lastBaseZoom * nextMult;
-    const rawCenter = computeZoomAroundPoint(prevZoom, nextZoom, prevCx, prevCy, anchorWorldX, anchorWorldY);
-    const clamped = clampCameraPanTarget(
-      rawCenter.x,
-      rawCenter.y,
-      nextZoom,
-      this.camera.viewportW,
-      this.camera.viewportH,
-      this.lastMaxHouseH
-    );
-    this.userTargetCx = clamped.x;
-    this.userTargetCy = clamped.y;
-    return this.userZoomMult;
+  public notifyCameraEvent(evt: SimEvent, snap: WorldSnapshot | null): void {
+    notifyCameraEvent(this.director, evt, snap);
+
+    if (evt.type === 'shot_fired' || evt.type === 'sniper_fire') {
+      const dir = evt.team === 'right' ? -1 : 1;
+      const vx = evt.vx ?? dir * 14;
+      const vy = evt.vy ?? -6;
+      const mag = Math.max(1, Math.hypot(vx, vy));
+      this.slingshotSnapOrigin = { x: evt.x, y: evt.y };
+      this.slingshotSnapDir = { x: -vx / mag, y: -vy / mag };
+      this.slingshotSnapTimer = evt.weapon === 'sniper' || evt.weapon === 'babzooka' ? 0 : 0.18;
+    } else if (evt.type === 'explosion' || evt.type === 'donkey_smash' || evt.type === 'magnet_burst' || evt.type === 'storm_strike') {
+      const power = evt.intensity ?? 1;
+      const isWmd = evt.weapon === 'holy' || evt.weapon === 'donkey' || evt.type === 'storm_strike';
+      if (isWmd || power >= 1.1) {
+        const flashScale = this.director.reducedShake ? 0.35 : 1.0;
+        const targetAlpha = (isWmd ? 0.25 : 0.16) * flashScale;
+        if (targetAlpha > this.screenFlashAlpha) {
+          this.screenFlashAlpha = targetAlpha;
+          this.screenFlashColor =
+            evt.weapon === 'holy'
+              ? '#fef9c3'
+              : evt.type === 'magnet_burst'
+                ? '#e9d5ff'
+                : evt.type === 'storm_strike'
+                  ? '#e0f2fe'
+                  : '#fff7ed';
+        }
+      }
+    } else if (evt.type === 'ko') {
+      const flashScale = this.director.reducedShake ? 0.35 : 1.0;
+      this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.2 * flashScale);
+      this.screenFlashColor = '#fef3c7';
+      if (evt.team) {
+        this.allyCheerTeam = evt.team === 'left' ? 'right' : 'left';
+        this.allyCheerTimer = 1.05;
+      }
+    }
+    this.syncCameraFromDirector();
+  }
+
+  public zoomAtScreenPoint(
+    factor: number,
+    clientX: number,
+    clientY: number,
+    rect: DOMRect,
+    snap?: WorldSnapshot | null
+  ): number {
+    const next = directorZoomAtPoint(this.director, factor, clientX, clientY, rect, snap);
+    this.syncCameraFromDirector();
+    return next;
   }
 
   public zoomByStep(direction: 1 | -1, snap?: WorldSnapshot | null): number {
-    if (direction > 0 && this.userZoomMult <= 1.03) {
-      // First click on '+' from full overview glides smoothly to a crisp ~1.65x view of the active shooter!
-      return this.focusPreset('shooter', snap, 1.65);
-    }
-    const factor = direction > 0 ? CAMERA_ZOOM_STEP : 1 / CAMERA_ZOOM_STEP;
-    const nextMult = clampCameraZoomMult(this.userZoomMult * factor);
-    this.userZoomMult = nextMult;
-    if (nextMult <= CAMERA_MIN_ZOOM_MULT) {
-      this.userTargetCx = WORLD_WIDTH / 2;
-      this.userTargetCy = this.lastBaseCy;
-      return this.userZoomMult;
-    }
-    const nextZoom = this.lastBaseZoom * nextMult;
-    const clamped = clampCameraPanTarget(
-      this.userTargetCx,
-      this.userTargetCy,
-      nextZoom,
-      this.camera.viewportW,
-      this.camera.viewportH,
-      this.lastMaxHouseH
-    );
-    this.userTargetCx = clamped.x;
-    this.userTargetCy = clamped.y;
-    return this.userZoomMult;
+    const next = directorZoomByStep(this.director, direction, snap);
+    this.syncCameraFromDirector();
+    return next;
   }
 
-  public focusPreset(preset: CameraFocusPreset, snap?: WorldSnapshot | null, zoomOverride?: number): number {
-    const activeTeam: TeamId = snap?.hud.activeTeam ?? 'left';
-    const activeNbr = snap?.neighbors.find((n) => n.id === snap.hud.activeNeighborId);
-    const focus = computeCameraFocusTarget(preset, {
-      activeTeam,
-      activeShooterPos: activeNbr ? { x: activeNbr.x, y: activeNbr.y } : null,
-      leftHouseH: this.lastLeftHouseH,
-      rightHouseH: this.lastRightHouseH,
-      baseCy: this.lastBaseCy,
-      defaultZoomMult: zoomOverride ?? (this.userZoomMult > 1.55 ? this.userZoomMult : 2.1),
-    });
-    this.userZoomMult = focus.zoomMult;
-    if (focus.zoomMult <= CAMERA_MIN_ZOOM_MULT) {
-      this.userTargetCx = WORLD_WIDTH / 2;
-      this.userTargetCy = this.lastBaseCy;
-      return this.userZoomMult;
-    }
-    const nextZoom = this.lastBaseZoom * focus.zoomMult;
-    const clamped = clampCameraPanTarget(
-      focus.cx,
-      focus.cy,
-      nextZoom,
-      this.camera.viewportW,
-      this.camera.viewportH,
-      this.lastMaxHouseH
-    );
-    this.userTargetCx = clamped.x;
-    this.userTargetCy = clamped.y;
-    return this.userZoomMult;
+  public focusPreset(
+    preset: ExtendedCameraFocusPreset,
+    snap?: WorldSnapshot | null,
+    zoomOverride?: number
+  ): number {
+    const next = directorFocusPreset(this.director, preset, snap, zoomOverride);
+    this.syncCameraFromDirector();
+    return next;
   }
 
   public panByScreenDelta(dxScreen: number, dyScreen: number): void {
-    if (this.userZoomMult <= CAMERA_MIN_ZOOM_MULT) return;
-    const curZoom = Math.max(0.1, this.camera.zoom);
-    const nextZoom = this.lastBaseZoom * this.userZoomMult;
-    const rawX = this.userTargetCx - dxScreen / curZoom;
-    const rawY = this.userTargetCy - dyScreen / curZoom;
-    const clamped = clampCameraPanTarget(
-      rawX,
-      rawY,
-      nextZoom,
-      this.camera.viewportW,
-      this.camera.viewportH,
-      this.lastMaxHouseH
-    );
-    this.userTargetCx = clamped.x;
-    this.userTargetCy = clamped.y;
+    directorPanByScreenDelta(this.director, dxScreen, dyScreen);
+    this.syncCameraFromDirector();
   }
 
-  public addTrauma(amount: number): void {
-    this.camera.trauma = Math.min(1, this.camera.trauma + amount);
+  public addTrauma(amount: number, kickX = 0, kickY = 0): void {
+    directorAddTrauma(this.director, amount, kickX, kickY);
+    this.camera.trauma = this.director.trauma;
   }
 
   public addScorchMark(x: number, y: number, radius: number): void {
@@ -250,19 +309,16 @@ export class GameRenderer {
   }
 
   public computeBaseFitZoom(viewportW: number, viewportH: number, maxHouseH = 980): number {
-    // Fit the grand 4400px valley & 2-to-18-story mega-towers, 1400px-wide fortresses, or 9-island sky archipelagos cleanly with HUD & side margins
-    const zx = viewportW / (WORLD_WIDTH * 1.045);
-    const padH = maxHouseH > 1820 ? 740 : maxHouseH > 1520 ? 680 : maxHouseH > 1250 ? 600 : 540;
-    const requiredH = Math.max(WORLD_HEIGHT * 0.96, maxHouseH + padH);
-    const zy = viewportH / requiredH;
-    return Math.max(0.16, Math.min(zx, zy));
+    return computeResponsiveFitZoom(viewportW, viewportH, maxHouseH);
   }
 
   public screenToWorld(clientX: number, clientY: number, rect: DOMRect): Vec2 {
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
-    const wx = (sx - this.camera.viewportW / 2 - this.camera.shakeX) / this.camera.zoom + this.camera.cx;
-    const wy = (sy - this.camera.viewportH / 2 - this.camera.shakeY) / this.camera.zoom + this.camera.cy;
+    const rectW = Math.max(1, rect.width || this.camera.viewportW);
+    const rectH = Math.max(1, rect.height || this.camera.viewportH);
+    const wx = (sx - rectW / 2 - this.camera.shakeX) / Math.max(0.05, this.camera.zoom) + this.camera.cx;
+    const wy = (sy - rectH / 2 - this.camera.shakeY) / Math.max(0.05, this.camera.zoom) + this.camera.cy;
     return { x: wx, y: wy };
   }
 
@@ -272,130 +328,38 @@ export class GameRenderer {
     viewportH: number,
     snap: WorldSnapshot,
     isTitleMode: boolean,
-    nowSec: number
+    nowSec: number,
+    fxDt = dt
   ): void {
-    this.camera.viewportW = viewportW;
-    this.camera.viewportH = viewportH;
-
-    const leftSpec = getHouseMapSpec(snap.hud.leftMapId, snap.hud.leftProceduralSeed);
-    const rightSpec = getHouseMapSpec(snap.hud.rightMapId, snap.hud.rightProceduralSeed);
+    const leftSpec = getHouseMapSpec(snap.hud.leftMapId, snap.hud.leftProceduralSeed, 'left');
+    const rightSpec = getHouseMapSpec(snap.hud.rightMapId, snap.hud.rightProceduralSeed, 'left');
     const leftHouseH = leftSpec.footprintHeight ?? 960;
     const rightHouseH = rightSpec.footprintHeight ?? 960;
-    const maxHouseH = Math.max(leftHouseH, rightHouseH, 980);
 
-    const baseZoom = this.computeBaseFitZoom(viewportW, viewportH, maxHouseH);
-    const tallFrac =
-      maxHouseH > 1820 ? 0.456 : maxHouseH > 1520 ? 0.448 : maxHouseH > 1360 ? 0.42 : maxHouseH > 1160 ? 0.39 : 0.34;
-    const baseCy = GROUND_Y - (viewportH / baseZoom) * tallFrac;
-    const overviewCy = Math.max(-360, Math.min(GROUND_Y - 380, baseCy));
+    stepCameraDirector(
+      this.director,
+      dt,
+      fxDt,
+      viewportW,
+      viewportH,
+      snap,
+      { left: leftHouseH, right: rightHouseH },
+      isTitleMode,
+      nowSec
+    );
+    this.syncCameraFromDirector();
 
-    this.lastBaseZoom = baseZoom;
-    this.lastBaseCy = overviewCy;
-    this.lastMaxHouseH = maxHouseH;
-    this.lastLeftHouseH = leftHouseH;
-    this.lastRightHouseH = rightHouseH;
-
-    const isZoomedIn = !isTitleMode && this.userZoomMult > 1.03;
-
-    if (isTitleMode) {
-      // Gentle cinematic parallax sway showcasing both colossal houses & natural landscapes on Title Screen
-      const titleZoom = baseZoom * (maxHouseH > 1160 ? 1.01 : 1.03);
-      this.camera.targetZoom = titleZoom;
-      this.camera.targetCx = WORLD_WIDTH / 2 + Math.sin(nowSec * 0.25) * 75;
-      this.camera.targetCy = GROUND_Y - (viewportH / titleZoom) * (maxHouseH > 1820 ? 0.456 : maxHouseH > 1520 ? 0.448 : maxHouseH > 1360 ? 0.42 : maxHouseH > 1160 ? 0.39 : 0.35);
-      this.lastActiveNeighborId = null;
-      this.lastTurnNumber = -1;
-    } else if (snap.projectiles.length > 0) {
-      // Follow lead projectile smoothly — staying closer when the player has zoomed in!
-      const lead = snap.projectiles[0];
-      const defaultFollowZoom = Math.min(baseZoom * 1.24, 0.78);
-      const followZoom = isZoomedIn
-        ? Math.min(baseZoom * this.userZoomMult, Math.max(defaultFollowZoom, baseZoom * 2.15))
-        : defaultFollowZoom;
-      const clampedFollow = clampCameraPanTarget(
-        lead.x,
-        Math.min(overviewCy, lead.y + 90),
-        followZoom,
-        viewportW,
-        viewportH,
-        maxHouseH
-      );
-      this.camera.targetCx = clampedFollow.x;
-      this.camera.targetCy = clampedFollow.y;
-      this.camera.targetZoom = followZoom;
-    } else if (isZoomedIn) {
-      // Preserve player's chosen zoom & pan! If a new turn switches to an off-screen shooter, smoothly glide to them.
-      const turnChanged =
-        snap.hud.turnNumber !== this.lastTurnNumber || snap.hud.activeNeighborId !== this.lastActiveNeighborId;
-      if (turnChanged && !this.isPanning) {
-        const activeNbr = snap.neighbors.find((n) => n.id === snap.hud.activeNeighborId);
-        if (activeNbr) {
-          const targetZoom = baseZoom * this.userZoomMult;
-          const halfVisW = viewportW / (2 * targetZoom);
-          const halfVisH = viewportH / (2 * targetZoom);
-          const offX = Math.abs(activeNbr.x - this.userTargetCx) > halfVisW * 0.68;
-          const offY = Math.abs(activeNbr.y - this.userTargetCy) > halfVisH * 0.68;
-          if (offX || offY) {
-            const dir = activeNbr.team === 'left' ? 1 : -1;
-            const recentered = clampCameraPanTarget(
-              activeNbr.x + dir * 210,
-              activeNbr.y - 45,
-              targetZoom,
-              viewportW,
-              viewportH,
-              maxHouseH
-            );
-            this.userTargetCx = recentered.x;
-            this.userTargetCy = recentered.y;
-          }
-        }
-      }
-      this.lastTurnNumber = snap.hud.turnNumber;
-      this.lastActiveNeighborId = snap.hud.activeNeighborId;
-
-      const targetZoom = baseZoom * this.userZoomMult;
-      const clamped = clampCameraPanTarget(
-        this.userTargetCx,
-        this.userTargetCy,
-        targetZoom,
-        viewportW,
-        viewportH,
-        maxHouseH
-      );
-      this.userTargetCx = clamped.x;
-      this.userTargetCy = clamped.y;
-      this.camera.targetZoom = targetZoom;
-      this.camera.targetCx = clamped.x;
-      this.camera.targetCy = clamped.y;
-    } else {
-      // Overview framing showing both full houses / sky cities / center landmarks cleanly below the top HUD bar
-      this.camera.targetZoom = baseZoom;
-      this.camera.targetCx = WORLD_WIDTH / 2;
-      this.camera.targetCy = overviewCy;
-      this.userTargetCx = WORLD_WIDTH / 2;
-      this.userTargetCy = overviewCy;
-      this.lastTurnNumber = snap.hud.turnNumber;
-      this.lastActiveNeighborId = snap.hud.activeNeighborId;
+    // Tick transient visual FX timers
+    const safeFxDt = Math.max(0, Math.min(0.05, fxDt));
+    if (this.screenFlashAlpha > 0) {
+      this.screenFlashAlpha = Math.max(0, this.screenFlashAlpha - safeFxDt * 1.85);
     }
-
-    // Frame-rate independent exponential spring damping (extra snappy during active pan/zoom!)
-    const posSpeed = this.isPanning ? 26 : isZoomedIn ? 9.5 : 5.8;
-    const zoomSpeed = isZoomedIn ? 10.5 : 4.6;
-    const posAlpha = 1 - Math.exp(-posSpeed * dt);
-    const zoomAlpha = 1 - Math.exp(-zoomSpeed * dt);
-    this.camera.cx += (this.camera.targetCx - this.camera.cx) * posAlpha;
-    this.camera.cy += (this.camera.targetCy - this.camera.cy) * posAlpha;
-    this.camera.zoom += (this.camera.targetZoom - this.camera.zoom) * zoomAlpha;
-
-    // Trauma-squared screen shake
-    if (this.camera.trauma > 0) {
-      this.camera.trauma = Math.max(0, this.camera.trauma - dt * 1.9);
-      const shake = this.camera.trauma * this.camera.trauma;
-      this.camera.shakeX = (Math.random() * 2 - 1) * 20 * shake;
-      this.camera.shakeY = (Math.random() * 2 - 1) * 16 * shake;
-    } else {
-      this.camera.shakeX = 0;
-      this.camera.shakeY = 0;
+    if (this.slingshotSnapTimer > 0) {
+      this.slingshotSnapTimer = Math.max(0, this.slingshotSnapTimer - safeFxDt);
+    }
+    if (this.allyCheerTimer > 0) {
+      this.allyCheerTimer = Math.max(0, this.allyCheerTimer - safeFxDt);
+      if (this.allyCheerTimer <= 0) this.allyCheerTeam = null;
     }
   }
 
@@ -462,17 +426,18 @@ export class GameRenderer {
         ctx.arc(sx, sy, i % 4 === 0 ? 2.1 : 1.3, 0, Math.PI * 2);
         ctx.fill();
       }
-      // Crescent moon glow inside sun halo
+      // Crisp geometric crescent moon (no sky-color overpaint smudge over the moon halo!)
       ctx.fillStyle = '#fef9c3';
       ctx.beginPath();
-      ctx.arc(sunX, sunY, 26, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = biome.skyTop;
-      ctx.beginPath();
-      ctx.arc(sunX + 10, sunY - 6, 22, 0, Math.PI * 2);
+      ctx.arc(sunX, sunY, 24, 0.28 * Math.PI, 1.56 * Math.PI, false);
+      ctx.quadraticCurveTo(sunX - 10, sunY + 4, sunX + Math.cos(0.28 * Math.PI) * 24, sunY + Math.sin(0.28 * Math.PI) * 24);
+      ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
+
+    // Subtle aerial perspective haze + brooding Sudden Death thunderheads
+    drawAerialHaze(ctx, viewportW, viewportH, biomeId, Boolean(snap.hud.suddenDeathActive) && !isTitleMode, nowSec);
 
     // Dreamy low-gravity lavender cosmic veil & floating star motes during Moon Gravity anomaly!
     if (snap.hud.activeAnomaly?.kind === 'moon_gravity' && !isTitleMode) {
@@ -495,13 +460,25 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // 2. Apply world camera transform
+    // 2. Apply world camera transform (including subtle trauma camera roll!)
+    const safeZoom = Math.max(0.05, this.camera.zoom);
+    const halfVisW = viewportW / (2 * safeZoom) + 260;
+    const halfVisH = viewportH / (2 * safeZoom) + 260;
+    this.viewBounds.minX = this.camera.cx - halfVisW;
+    this.viewBounds.maxX = this.camera.cx + halfVisW;
+    this.viewBounds.minY = this.camera.cy - halfVisH;
+    this.viewBounds.maxY = this.camera.cy + halfVisH;
+
     ctx.translate(viewportW / 2 + this.camera.shakeX, viewportH / 2 + this.camera.shakeY);
+    if (this.camera.shakeAngle !== 0) {
+      ctx.rotate(this.camera.shakeAngle);
+    }
     ctx.scale(this.camera.zoom, this.camera.zoom);
     ctx.translate(-this.camera.cx, -this.camera.cy);
 
-    // 3. Parallax clouds & biome background landscape
+    // 3. Parallax clouds, wind-streak ribbons & biome background landscape
     this.drawClouds(ctx, nowSec, snap.hud.wind);
+    drawWindStreaks(ctx, this.camera.cx, this.camera.cy, viewportW, viewportH, this.camera.zoom, nowSec, snap.hud.wind);
     this.drawHillsAndTrees(ctx, nowSec, snap.hud.wind, biomeId);
     const landscapeFeature = snap.hud.landscapeFeature ?? 'open_meadow';
     this.drawStreetAndLawns(ctx, biomeId, landscapeFeature);
@@ -528,8 +505,21 @@ export class GameRenderer {
       }
     }
 
-    // 5. Destructible house blocks & real colliding rigid-body rubble
-    for (const blk of snap.blocks) {
+    // 4d. Active Power-Up Trampoline Energy Shields!
+    if (snap.trampolineShields && snap.trampolineShields.length > 0) {
+      for (const shield of snap.trampolineShields) {
+        drawTrampolineShield(ctx, shield, nowSec);
+      }
+    }
+
+    // 5. Destructible house blocks & real colliding rigid-body rubble (AABB frustum-culled for 120fps!)
+    const vb = this.viewBounds;
+    for (let i = 0; i < snap.blocks.length; i++) {
+      const blk = snap.blocks[i];
+      const pad = Math.max(blk.w, blk.h) * 0.75 + 24;
+      if (blk.x + pad < vb.minX || blk.x - pad > vb.maxX || blk.y + pad < vb.minY || blk.y - pad > vb.maxY) {
+        continue;
+      }
       this.drawBlock(ctx, blk, nowSec);
     }
     if (landscapeFeature !== 'open_meadow') {
@@ -537,27 +527,59 @@ export class GameRenderer {
     }
     this.drawHouseForegroundEffects(ctx, snap, nowSec);
     if (snap.debris) {
-      for (const deb of snap.debris) {
+      for (let i = 0; i < snap.debris.length; i++) {
+        const deb = snap.debris[i];
+        const pad = Math.max(deb.w, deb.h) + 16;
+        if (deb.x + pad < vb.minX || deb.x - pad > vb.maxX || deb.y + pad < vb.minY || deb.y - pad > vb.maxY) {
+          continue;
+        }
         this.drawDebris(ctx, deb);
       }
     }
 
-    // 6. Feuding Neighbors
-    const incomingThreat = snap.projectiles.length > 0 ? snap.projectiles[0] : null;
+    // 6. Feuding Neighbors (multi-projectile panic, active spotlight in BOTH aiming & ai_thinking, anticipation pose!)
+    const isAiTurn = snap.hud.phase === 'ai_thinking';
+    const isShooterTurnPhase = snap.hud.phase === 'aiming' || isAiTurn;
     for (const nbr of snap.neighbors) {
+      let nearestThreat: ProjectileState | null = null;
+      let nearestDist = 230;
+      for (let i = 0; i < snap.projectiles.length; i++) {
+        const pr = snap.projectiles[i];
+        if (pr.team === nbr.team) continue;
+        const d = Math.hypot(pr.x - nbr.x, pr.y - nbr.y);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestThreat = pr;
+        }
+      }
+      const isActive = !isTitleMode && nbr.id === snap.hud.activeNeighborId && isShooterTurnPhase;
+      const cheering = !isTitleMode && this.allyCheerTeam === nbr.team && this.allyCheerTimer > 0;
       this.drawNeighbor(
         ctx,
         nbr,
-        !isTitleMode && nbr.id === snap.hud.activeNeighborId && snap.hud.phase === 'aiming',
-        incomingThreat,
-        nowSec
+        isActive,
+        nearestThreat,
+        nowSec,
+        isActive ? snap.aim : null,
+        isActive ? snap.hud.selectedWeapon : nbr.signatureWeapon,
+        isAiTurn,
+        cheering
       );
     }
 
-    // 7. Slingshot aiming bands & ballistic / laser trajectory preview
+    // 7. Last-shot memory ghost arc, slingshot snap-back recoil, & active aiming sightline
+    const gravityMult = snap.hud.activeAnomaly?.kind === 'moon_gravity' ? 0.58 : 1;
+    if (!isTitleMode && snap.hud.phase === 'aiming' && snap.lastShotPull) {
+      const prevShot = snap.lastShotPull[snap.hud.activeTeam];
+      if (prevShot) {
+        drawLastShotGhostArc(ctx, prevShot, snap.hud.wind, gravityMult);
+      }
+    }
+    if (!isTitleMode && this.slingshotSnapTimer > 0) {
+      drawSlingshotSnapBack(ctx, this.slingshotSnapOrigin, this.slingshotSnapDir, this.slingshotSnapTimer);
+    }
     if (snap.aim && snap.aim.active && !isTitleMode) {
-      const gravityMult = snap.hud.activeAnomaly?.kind === 'moon_gravity' ? 0.58 : 1;
-      this.drawAimPreview(ctx, snap.aim, snap.hud.wind, gravityMult);
+      this.drawAimPreview(ctx, snap.aim, snap.hud.wind, gravityMult, nowSec);
     }
 
     // 8. Drifting Sky Surprises (Hot-Air Mystery Balloons & Parachute Airdrop Crates!)
@@ -577,10 +599,20 @@ export class GameRenderer {
       this.drawShockwaves(ctx, snap.shockwaves);
     }
 
-    // 10. Shockwave rings, pooled particles & floating callouts
+    // 10. Blast core flashes, shockwave rings, pooled particles & floating callouts
     this.drawEffects(ctx, particles);
 
     ctx.restore();
+
+    // 11. Screen-space overlays: ambient biome motes, off-screen projectile chevrons, & impact flash / Final-KO vignette
+    drawAmbientBiomeParticles(ctx, viewportW, viewportH, biomeId, nowSec, snap.hud.wind);
+    if (!isTitleMode) {
+      if (snap.projectiles.length > 0) {
+        drawOffscreenProjectileIndicators(ctx, snap.projectiles, this.camera, viewportW, viewportH, nowSec);
+      }
+      const finalKoVig = this.director.finalKoTimer > 0 ? Math.min(1, this.director.finalKoTimer / 0.45) : 0;
+      drawScreenExposureFlash(ctx, viewportW, viewportH, this.screenFlashAlpha, this.screenFlashColor, finalKoVig);
+    }
   }
 
   private drawClouds(ctx: CanvasRenderingContext2D, nowSec: number, wind: number): void {
@@ -890,7 +922,9 @@ export class GameRenderer {
     ctx.fillRect(-2600, fenceTop + 13, WORLD_WIDTH + 5200, 8);
     ctx.fillRect(-2600, fenceTop + 34, WORLD_WIDTH + 5200, 8);
     const picketStep = biomeId === 'mesa' ? 46 : 28;
-    for (let x = -2560; x <= WORLD_WIDTH + 2560; x += picketStep) {
+    const minPicketX = Math.max(-2560, Math.floor(this.viewBounds.minX / picketStep) * picketStep - picketStep);
+    const maxPicketX = Math.min(WORLD_WIDTH + 2560, Math.ceil(this.viewBounds.maxX / picketStep) * picketStep + picketStep);
+    for (let x = minPicketX; x <= maxPicketX; x += picketStep) {
       ctx.beginPath();
       ctx.moveTo(x, GROUND_Y);
       ctx.lineTo(x, fenceTop + 10);
@@ -902,19 +936,19 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    // 4. Swaying neighborhood trees / pines / palms / maples / cacti flanking the street & outer yards
+    // 4. Swaying neighborhood trees / pines / palms / maples / cacti flanking outer yards & center meadow (strictly clear of Maple @ 960 & Oak @ 3440!)
     const sway = Math.sin(nowSec * 1.6) * (4 + Math.abs(wind) * 0.9) + wind * 1.4;
     const trees = [
       { x: -640, scale: 1.38, tint: biome.treeTints[1] },
       { x: -240, scale: 1.24, tint: biome.treeTints[2] },
       { x: 110, scale: 1.48, tint: biome.treeTints[0] },
       { x: 245, scale: 1.15, tint: biome.treeTints[1] },
-      { x: 1380, scale: 0.95, tint: biome.treeTints[2] },
-      { x: 2300, scale: 0.92, tint: biome.treeTints[1] },
-      { x: 3435, scale: 1.18, tint: biome.treeTints[2] },
-      { x: 3570, scale: 1.5, tint: biome.treeTints[0] },
-      { x: 3940, scale: 1.26, tint: biome.treeTints[1] },
-      { x: 4320, scale: 1.42, tint: biome.treeTints[2] },
+      { x: 1760, scale: 0.94, tint: biome.treeTints[2] },
+      { x: 2640, scale: 0.92, tint: biome.treeTints[1] },
+      { x: 4155, scale: 1.18, tint: biome.treeTints[2] },
+      { x: 4290, scale: 1.48, tint: biome.treeTints[0] },
+      { x: 4640, scale: 1.26, tint: biome.treeTints[1] },
+      { x: 5020, scale: 1.42, tint: biome.treeTints[2] },
     ];
     for (const tr of trees) {
       ctx.save();
@@ -1334,7 +1368,7 @@ export class GameRenderer {
     const leftBlocks: BlockState[] = [];
     const rightBlocks: BlockState[] = [];
     for (const blk of snap.blocks) {
-      if (blk.isLandscape) continue;
+      if (blk.isLandscape || blk.isNeutral) continue;
       if (blk.team === 'left') leftBlocks.push(blk);
       else rightBlocks.push(blk);
     }
@@ -1347,7 +1381,8 @@ export class GameRenderer {
       nowSec,
       true,
       leftBlocks,
-      snap.hud.leftProceduralSeed
+      snap.hud.leftProceduralSeed,
+      snap.structureVersion
     );
     this.drawSingleHouseBackdrop(
       ctx,
@@ -1358,7 +1393,8 @@ export class GameRenderer {
       nowSec,
       true,
       rightBlocks,
-      snap.hud.rightProceduralSeed
+      snap.hud.rightProceduralSeed,
+      snap.structureVersion
     );
   }
 
@@ -1371,15 +1407,34 @@ export class GameRenderer {
     nowSec: number,
     showSign: boolean,
     liveTeamBlocks?: ReadonlyArray<BlockState>,
-    proceduralSeed?: string | null
+    proceduralSeed?: string | null,
+    structureVersion?: number
   ): void {
     const h = { x: houseX, team, mapId };
     const meta = TEAM_META[h.team];
-    const spec = getHouseMapSpec(h.mapId, proceduralSeed);
+    const spec = getHouseMapSpec(h.mapId, proceduralSeed, 'left');
     const rects = getHouseWallpaperRects(h.team, h.mapId, proceduralSeed);
     const dir = h.team === 'left' ? 1 : -1;
-    const hasSupport = (relX: number, relY: number, halfW: number, halfH: number, minBlocks = 1): boolean =>
-      !liveTeamBlocks || hasStructuralSupportAt(h.x, GROUND_Y, relX, relY, halfW, halfH, liveTeamBlocks, minBlocks);
+    const cachePrefix = `${team}|${mapId}|${proceduralSeed ?? ''}|${houseX}`;
+    const canCacheSupport = Boolean(liveTeamBlocks && structureVersion !== undefined);
+    if (canCacheSupport && this.supportCacheVersion.get(cachePrefix) !== structureVersion) {
+      this.supportCacheVersion.set(cachePrefix, structureVersion!);
+      for (const k of Array.from(this.supportCacheValues.keys())) {
+        if (k.startsWith(cachePrefix)) this.supportCacheValues.delete(k);
+      }
+    }
+    const hasSupport = (relX: number, relY: number, halfW: number, halfH: number, minBlocks = 1): boolean => {
+      if (!liveTeamBlocks) return true;
+      if (canCacheSupport) {
+        const key = `${cachePrefix}|${Math.round(relX)}|${Math.round(relY)}|${Math.round(halfW)}|${Math.round(halfH)}|${minBlocks}`;
+        const hit = this.supportCacheValues.get(key);
+        if (hit !== undefined) return hit;
+        const val = hasStructuralSupportAt(h.x, GROUND_Y, relX, relY, halfW, halfH, liveTeamBlocks, minBlocks);
+        this.supportCacheValues.set(key, val);
+        return val;
+      }
+      return hasStructuralSupportAt(h.x, GROUND_Y, relX, relY, halfW, halfH, liveTeamBlocks, minBlocks);
+    };
 
     ctx.save();
     ctx.translate(h.x, GROUND_Y);
@@ -3994,7 +4049,18 @@ export class GameRenderer {
       };
 
       if (liveTeamBlocks) {
-        const visibleSpans = computeSupportedWallpaperSpans(rects, h.x, GROUND_Y, liveTeamBlocks);
+        let visibleSpans: VisibleWallpaperSpan[];
+        if (structureVersion !== undefined) {
+          const cached = this.wallpaperSpanCache.get(cachePrefix);
+          if (cached && cached.version === structureVersion) {
+            visibleSpans = cached.spans;
+          } else {
+            visibleSpans = computeSupportedWallpaperSpans(rects, h.x, GROUND_Y, liveTeamBlocks);
+            this.wallpaperSpanCache.set(cachePrefix, { version: structureVersion, spans: visibleSpans });
+          }
+        } else {
+          visibleSpans = computeSupportedWallpaperSpans(rects, h.x, GROUND_Y, liveTeamBlocks);
+        }
         for (const span of visibleSpans) {
           drawPatternedWallpaperRect(span.left, span.top, span.width, span.height);
         }
@@ -4017,8 +4083,9 @@ export class GameRenderer {
 
     if (!showSign) return;
 
-    // 4. Cute yard mailbox / team sign plate positioned cleanly outside wide house footprint
-    const signOffset = Math.max(fw / 2, 340) + 56;
+    // 4. Cute yard mailbox / team sign plate positioned cleanly outside wide/sky house footprint (wrapped cleanly in save/restore!)
+    ctx.save();
+    const signOffset = Math.max(fw / 2, (spec.footprintWidth ?? 680) / 2, 340) + 56;
     const signX = h.team === 'left' ? h.x - signOffset : h.x + signOffset;
     ctx.fillStyle = '#784820';
     ctx.fillRect(signX - 4, GROUND_Y - 62, 8, 62);
@@ -4035,6 +4102,7 @@ export class GameRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(meta.shortName, signX, GROUND_Y - 67);
+    ctx.restore();
   }
 
   private drawBlock(ctx: CanvasRenderingContext2D, blk: BlockState, nowSec: number): void {
@@ -4180,9 +4248,9 @@ export class GameRenderer {
       ctx.ellipse(-hw + 5, -hh * 0.3, 4, 9, 0.2, 0, Math.PI * 2);
       ctx.ellipse(hw - 5, hh * 0.25, 3.5, 8, -0.2, 0, Math.PI * 2);
       ctx.fill();
-    } else if (style === 'steel') {
-      // Sleek retro-futuristic brushed steel observatory girder with cyan trim
-      ctx.fillStyle = blk.material === 'roof' ? '#64748b' : '#94a3b8';
+    } else if (style === 'steel' || (style === 'standard' && blk.material === 'steel')) {
+      // Sleek reinforced brushed steel girder with metallic sheen & rivets
+      ctx.fillStyle = blk.material === 'roof' ? '#64748b' : blk.material === 'steel' ? '#64748b' : '#94a3b8';
       ctx.strokeStyle = '#1e293b';
       ctx.lineWidth = 2.3;
       ctx.beginPath();
@@ -5781,6 +5849,14 @@ export class GameRenderer {
       ctx.stroke();
     }
 
+    // Brief incandescent white impact flash when a block takes direct damage or fractures!
+    if ((blk.hitFlash ?? 0) > 0.01) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.75, (blk.hitFlash ?? 0) * 5.2).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
+      ctx.fill();
+    }
+
     ctx.restore();
   }
 
@@ -5834,6 +5910,15 @@ export class GameRenderer {
     nowSec: number
   ): void {
     const kind = blk.propKind ?? 'plant';
+
+    if (kind === 'gas_grill') {
+      drawGasGrillProp(ctx, blk, hw, hh, nowSec);
+      return;
+    }
+    if (kind === 'bonus_crate') {
+      drawBonusCrateProp(ctx, blk, hw, hh, nowSec);
+      return;
+    }
 
     if (kind === 'tnt') {
       // Explosive red powder keg / TNT barrel — pulses white-hot & swells when chain-reaction fuse is sizzling!
@@ -6454,39 +6539,62 @@ export class GameRenderer {
     nbr: NeighborState,
     isActiveShooter: boolean,
     incomingThreat: ProjectileState | null,
-    nowSec: number
+    nowSec: number,
+    activeAim: AimPreview | null = null,
+    activeWeapon: WeaponId = nbr.signatureWeapon,
+    isAiThinking = false,
+    cheering = false
   ): void {
     if (!nbr.alive && nbr.koTimer <= 0) return;
 
     const facing = nbr.team === 'left' ? 1 : -1;
-    const bob = nbr.alive ? Math.sin(nowSec * 3.8 + nbr.index * 1.7) * 1.8 : 0;
+    const bScale = nbr.bodyScale ?? 1;
+    const cheerHop = cheering && nbr.alive ? Math.abs(Math.sin(nowSec * 14 + nbr.index)) * 9 : 0;
+    const bob = nbr.alive ? Math.sin(nowSec * 3.8 + nbr.index * 1.7) * 1.8 - cheerHop : 0;
     const threatDist = incomingThreat ? Math.hypot(incomingThreat.x - nbr.x, incomingThreat.y - nbr.y) : 9999;
     const panicked = nbr.alive && threatDist < 230 && incomingThreat?.team !== nbr.team;
 
+    // Anticipation pose while actively pulling back slingshot!
+    let aimPower = 0;
+    if (isActiveShooter && activeAim && activeAim.active && nbr.alive) {
+      aimPower = computeSlingshotVelocity(activeAim.pull, activeAim.weapon).powerRatio;
+    }
+    const strainTrembleX = aimPower > 0.9 ? Math.sin(nowSec * 58) * 1.4 * ((aimPower - 0.9) / 0.1) : 0;
+    const strainTrembleY = aimPower > 0.9 ? Math.cos(nowSec * 64) * 1.1 * ((aimPower - 0.9) / 0.1) : 0;
+    const anticipationAngle = -facing * aimPower * 0.24;
+
+    // Soft grounded contact shadow & active shooter pulsing spotlight behind body
+    if (nbr.alive && Math.abs(nbr.angle) < 0.35) {
+      drawGroundedContactShadow(ctx, nbr.x, nbr.y + 20 * bScale, 17 * bScale, 0.28);
+    }
+    if (isActiveShooter && nbr.alive) {
+      drawShooterSpotlight(ctx, nbr, nowSec);
+    }
+
     ctx.save();
-    ctx.translate(nbr.x, nbr.y + bob);
-    ctx.rotate(nbr.angle);
+    ctx.translate(nbr.x + strainTrembleX, nbr.y + bob + strainTrembleY);
+    ctx.rotate(nbr.angle + anticipationAngle);
     if (!nbr.alive) {
       ctx.globalAlpha = Math.max(0, Math.min(1, nbr.koTimer));
     }
 
-    // Dynamic landing/shockwave squash & stretch + OG family bodyScale (tiny baby vs burly uncle) anchored at feet
-    const dynSquash = nbr.squash ?? 0;
-    const bScale = nbr.bodyScale ?? 1;
+    // Dynamic landing/shockwave squash & stretch + slingshot crouch + OG family bodyScale anchored at feet
+    const dynSquash = (nbr.squash ?? 0) + aimPower * 0.14;
     const scaleY = Math.max(0.68, Math.min(1.36, (1 + bob * 0.025) * (1 - dynSquash)));
     const scaleX = 1 / scaleY;
     ctx.translate(0, 20 * (1 - scaleY * bScale));
     ctx.scale(scaleX * bScale, scaleY * bScale);
 
-    // Flailing slapstick hands when staggering, squashed, or panicked!
-    if (nbr.alive && (Math.abs(nbr.angle) > 0.12 || panicked || Math.abs(dynSquash) > 0.08)) {
+    // Flailing slapstick hands when staggering, squashed, panicked, or cheering!
+    if (nbr.alive && (Math.abs(nbr.angle) > 0.12 || panicked || cheering || Math.abs(dynSquash) > 0.08)) {
       const wave = Math.sin(nowSec * 22 + nbr.index) * 5;
+      const liftY = cheering ? -10 : -4;
       ctx.fillStyle = nbr.hitFlash > 0.25 ? '#ffffff' : nbr.skinColor;
       ctx.strokeStyle = '#1e293b';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(-19, -4 + wave, 4.2, 0, Math.PI * 2);
-      ctx.arc(19, -4 - wave, 4.2, 0, Math.PI * 2);
+      ctx.arc(-19, liftY + wave, 4.2, 0, Math.PI * 2);
+      ctx.arc(19, liftY - wave, 4.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
@@ -6573,6 +6681,19 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(eyeX + 1, -4, 3.5, 0, Math.PI * 2);
       ctx.fill();
+    } else if (isActiveShooter && aimPower > 0.72) {
+      // Gritting teeth under high slingshot tension!
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(eyeX - 3.5, -6, 9, 4.2);
+      ctx.strokeRect(eyeX - 3.5, -6, 9, 4.2);
+      ctx.beginPath();
+      ctx.moveTo(eyeX - 0.5, -6);
+      ctx.lineTo(eyeX - 0.5, -1.8);
+      ctx.moveTo(eyeX + 2.5, -6);
+      ctx.lineTo(eyeX + 2.5, -1.8);
+      ctx.stroke();
     } else if (nbr.alive) {
       ctx.beginPath();
       ctx.arc(eyeX + 1, -5, 4, 0.15 * Math.PI, 0.85 * Math.PI);
@@ -6652,7 +6773,17 @@ export class GameRenderer {
       ctx.fillRect(-13, -20, 26, 5);
     }
 
+    // Readied signature weapon held cleanly by active shooter!
+    if (isActiveShooter && nbr.alive) {
+      drawHeldWeaponProp(ctx, activeWeapon, facing, aimPower);
+    }
+
     ctx.restore();
+
+    // Spinning cartoon dizzy stars over KO'd neighbor during ragdoll topple
+    if (!nbr.alive && nbr.koTimer > 0) {
+      drawKoDizzyStars(ctx, nbr, nowSec);
+    }
 
     // Non-rotated Energy Forcefield Shield Bubble (granted by Shield Sky Surprise!)
     if (nbr.alive && (nbr.shieldHp ?? 0) > 0) {
@@ -6691,20 +6822,8 @@ export class GameRenderer {
       }
     }
 
-    if (isActiveShooter) {
-      const bounceY = Math.sin(nowSec * 6.5) * 5;
-      const ax = nbr.x;
-      const ay = nbr.y - 56 + bounceY;
-      ctx.fillStyle = TEAM_META[nbr.team].primary;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay + 12);
-      ctx.lineTo(ax - 10, ay - 2);
-      ctx.lineTo(ax + 10, ay - 2);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+    if (isActiveShooter && nbr.alive) {
+      drawShooterNameplateAndArrow(ctx, nbr, activeWeapon, nowSec, this.camera.zoom, isAiThinking);
     }
   }
 
@@ -6712,7 +6831,8 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D,
     aim: AimPreview,
     wind: number,
-    gravityMult = 1
+    gravityMult = 1,
+    nowSec = 0
   ): void {
     const { velocity, powerRatio, valid } = computeSlingshotVelocity(aim.pull, aim.weapon);
     const pullMag = Math.min(MAX_PULL_DISTANCE, Math.hypot(aim.pull.x, aim.pull.y));
@@ -6733,19 +6853,19 @@ export class GameRenderer {
     ctx.lineTo(aim.origin.x + 10, aim.origin.y - 10);
     ctx.stroke();
 
-    // Elastic rubber bands stretching to pulled projectile
-    const bandColor = powerRatio > 0.82 ? '#ef4444' : '#f59e0b';
+    // Elastic rubber bands tapering under tension + smooth amber -> orange -> crimson ramp!
+    const bandColor = powerRatio > 0.82 ? '#ef4444' : powerRatio > 0.5 ? '#f97316' : '#fbbf24';
     ctx.strokeStyle = bandColor;
-    ctx.lineWidth = 4.5;
+    ctx.lineWidth = Math.max(2.6, 6.4 - powerRatio * 3.6);
     ctx.beginPath();
     ctx.moveTo(aim.origin.x - 10, aim.origin.y - 10);
     ctx.lineTo(handleX, handleY);
     ctx.lineTo(aim.origin.x + 10, aim.origin.y - 10);
     ctx.stroke();
 
-    // Trajectory sightline (Crimson Laser Beam for Toddler Sniper; dotted arc for standard weapons)
+    // Extended trajectory sightline (full pierce laser for Sniper; 45-step fading dotted arc for ballistic weapons)
     if (valid) {
-      const steps = 28;
+      const steps = aim.weapon === 'sniper' ? 54 : 45;
       const pts = predictTrajectory(aim.origin, velocity, wind, steps, 1 / 42, aim.weapon, gravityMult);
       const isMoonG = gravityMult < 0.9;
 
@@ -6782,8 +6902,8 @@ export class GameRenderer {
       } else {
         for (let i = 0; i < pts.length; i++) {
           const pt = pts[i];
-          const alpha = Math.max(0.12, 1 - i / pts.length);
-          const radius = Math.max(2.5, 6.2 * alpha);
+          const alpha = Math.max(0.1, 1 - i / pts.length);
+          const radius = Math.max(2.4, 6.4 * alpha);
           ctx.fillStyle = isMoonG
             ? `rgba(216, 180, 254, ${alpha * 0.96})`
             : `rgba(255, 255, 255, ${alpha * 0.92})`;
@@ -6797,11 +6917,12 @@ export class GameRenderer {
       }
     }
 
-    // Draw loaded projectile inside the pulled slingshot pouch
+    // Draw loaded projectile inside the pulled slingshot pouch using TRUE weapon radius & synced nowSec!
     const previewAngle =
-      aim.weapon === 'sniper' || aim.weapon === 'babzooka' || aim.weapon === 'bird'
+      aim.weapon === 'sniper' || aim.weapon === 'babzooka' || aim.weapon === 'bird' || aim.weapon === 'mole'
         ? Math.atan2(velocity.y || 0, velocity.x || (aim.team === 'left' ? 1 : -1))
         : 0;
+    const weaponRadius = WEAPONS[aim.weapon]?.radius ?? 17;
     this.drawProjectile(
       ctx,
       {
@@ -6813,26 +6934,33 @@ export class GameRenderer {
         vx: velocity.x,
         vy: velocity.y,
         angle: previewAngle,
-        radius: 17,
+        radius: weaponRadius,
         fuseRemaining: 2,
         abilityUsed: false,
         bounces: 0,
         armedToExplode: false,
         age: 0,
       },
-      performance.now() * 0.001
+      nowSec
     );
 
-    // Power % indicator beside pouch
+    // Zoom-compensated Power % · Launch Angle° readout beside pouch
     if (valid) {
-      ctx.font = '700 14px "JetBrains Mono", monospace';
+      const labelScale = computeZoomLabelScale(this.camera.zoom, 0.85, 2.0);
+      const launchAngleDeg = Math.round((Math.atan2(-velocity.y, Math.abs(velocity.x) || 0.001) * 180) / Math.PI);
+      const pctText = `${Math.round(powerRatio * 100)}% · ${launchAngleDeg}°`;
+      ctx.save();
+      ctx.translate(handleX, handleY + weaponRadius + 18 * labelScale);
+      ctx.scale(labelScale, labelScale);
+      ctx.font = '800 13px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.lineWidth = 4;
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
-      const pctText = `${Math.round(powerRatio * 100)}%`;
-      ctx.strokeText(pctText, handleX, handleY + 34);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(pctText, handleX, handleY + 34);
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.strokeText(pctText, 0, 0);
+      ctx.fillStyle = powerRatio > 0.85 ? '#fef08a' : '#ffffff';
+      ctx.fillText(pctText, 0, 0);
+      ctx.restore();
     }
 
     ctx.restore();
@@ -6914,7 +7042,7 @@ export class GameRenderer {
     }
 
     // Crisp bold "?" Mystery emblem in center
-    ctx.font = '900 32px "Fredoka", "Nunito", sans-serif';
+    ctx.font = '800 32px "Bricolage Grotesque", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = 5;
@@ -6923,13 +7051,18 @@ export class GameRenderer {
     ctx.fillStyle = '#fffbeb';
     ctx.fillText('?', 0, 2);
 
-    // Crisp small label underneath
-    ctx.font = '800 11px "Fredoka", "Nunito", sans-serif';
+    // Crisp zoom-compensated label underneath
+    const mScale = computeZoomLabelScale(this.camera.zoom, 0.9, 1.8);
+    ctx.save();
+    ctx.translate(0, r + 16 * mScale);
+    ctx.scale(mScale, mScale);
+    ctx.font = '800 11px "Bricolage Grotesque", sans-serif';
     ctx.lineWidth = 3.5;
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
-    ctx.strokeText('MYSTERY', 0, r + 18);
+    ctx.strokeText('MYSTERY', 0, 0);
     ctx.fillStyle = '#fef08a';
-    ctx.fillText('MYSTERY', 0, r + 18);
+    ctx.fillText('MYSTERY', 0, 0);
+    ctx.restore();
 
     ctx.restore();
   }
@@ -6991,14 +7124,19 @@ export class GameRenderer {
       }
       ctx.restore();
 
-      ctx.font = '800 11px "Fredoka", "Nunito", sans-serif';
+      const gScale = computeZoomLabelScale(this.camera.zoom, 0.9, 1.75);
+      ctx.save();
+      ctx.translate(0, r + 15 * gScale);
+      ctx.scale(gScale, gScale);
+      ctx.font = '800 11px "Bricolage Grotesque", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 3.5;
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
-      ctx.strokeText('WARP', 0, r + 17);
+      ctx.strokeText('WARP', 0, 0);
       ctx.fillStyle = sec;
-      ctx.fillText('WARP', 0, r + 17);
+      ctx.fillText('WARP', 0, 0);
+      ctx.restore();
     } else if (g.kind === 'bumper') {
       const r = g.radius;
       const col = g.color;
@@ -7060,14 +7198,19 @@ export class GameRenderer {
       ctx.stroke();
       ctx.restore();
 
-      ctx.font = '800 11px "Fredoka", "Nunito", sans-serif';
+      const bScale = computeZoomLabelScale(this.camera.zoom, 0.9, 1.75);
+      ctx.save();
+      ctx.translate(0, r + 15 * bScale);
+      ctx.scale(bScale, bScale);
+      ctx.font = '800 11px "Bricolage Grotesque", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 3.5;
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
-      ctx.strokeText('BOOST', 0, r + 16);
+      ctx.strokeText('BOOST', 0, 0);
       ctx.fillStyle = sec;
-      ctx.fillText('BOOST', 0, r + 16);
+      ctx.fillText('BOOST', 0, 0);
+      ctx.restore();
     } else if (g.kind === 'jetstream') {
       const w = g.width ?? 470;
       const h = g.height ?? 82;
@@ -7107,14 +7250,19 @@ export class GameRenderer {
         ctx.stroke();
       }
 
-      ctx.font = '800 11px "Fredoka", "Nunito", sans-serif';
+      const jScale = computeZoomLabelScale(this.camera.zoom, 0.9, 1.75);
+      ctx.save();
+      ctx.translate(0, hh + 14 * jScale);
+      ctx.scale(jScale, jScale);
+      ctx.font = '800 11px "Bricolage Grotesque", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 3.5;
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
-      ctx.strokeText('TURBO JETSTREAM', 0, hh + 14);
+      ctx.strokeText('TURBO JETSTREAM', 0, 0);
       ctx.fillStyle = col;
-      ctx.fillText('TURBO JETSTREAM', 0, hh + 14);
+      ctx.fillText('TURBO JETSTREAM', 0, 0);
+      ctx.restore();
     }
 
     ctx.restore();
@@ -7196,12 +7344,15 @@ export class GameRenderer {
       ctx.arc(0, 2, r, Math.PI, 0);
       ctx.closePath();
       ctx.fill();
+      // Clean clipped center parachute gore panel
+      ctx.save();
+      ctx.clip();
       ctx.fillStyle = s.accentColor;
       ctx.beginPath();
-      ctx.moveTo(0, -r + 2);
-      ctx.arc(0, 2, r, Math.PI * 1.32, Math.PI * 1.68);
+      ctx.ellipse(0, 2, r * 0.36, r * 1.05, 0, Math.PI, 0);
       ctx.closePath();
       ctx.fill();
+      ctx.restore();
       ctx.stroke();
     }
 
@@ -7218,7 +7369,7 @@ export class GameRenderer {
     ctx.fillStyle = s.color;
     ctx.fillRect(-20, crateY - 12, 40, 24);
     ctx.fillStyle = '#ffffff';
-    ctx.font = '900 10px "Fredoka", "Nunito", sans-serif';
+    ctx.font = '800 10px "Bricolage Grotesque", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = 3;
@@ -7362,6 +7513,11 @@ export class GameRenderer {
     if (proj.weapon === 'bird' && Math.cos(proj.angle) < 0) {
       // Keep leftward-flying Death Bird right-side-up while pitching along velocity vector!
       ctx.scale(1, -1);
+    }
+
+    if (drawBonusProjectile(ctx, proj, r, nowSec)) {
+      ctx.restore();
+      return;
     }
 
     if (proj.weapon === 'cow') {
@@ -7820,6 +7976,9 @@ export class GameRenderer {
   }
 
   private drawEffects(ctx: CanvasRenderingContext2D, pool: ParticlePool): void {
+    // Incandescent radial blast core flashes
+    drawBlastFlashes(ctx, pool.flashes);
+
     // Crackling lightning bolts & warp portal energy tethers
     for (let i = 0; i < pool.bolts.length; i++) {
       const b = pool.bolts[i];
@@ -7894,20 +8053,29 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // Floating damage / action callouts
+    // Floating damage / action callouts (elastic pop-in scale + zoom-compensated readability!)
+    const baseLabelScale = computeZoomLabelScale(this.camera.zoom, 0.86, 2.15);
     for (let i = 0; i < pool.callouts.length; i++) {
       const c = pool.callouts[i];
       if (!c.active) continue;
-      const alpha = Math.max(0, Math.min(1, (c.life / c.maxLife) * 1.4));
+      const age = Math.max(0, c.maxLife - c.life);
+      const popT = Math.min(1, age / 0.13);
+      const popBounce = popT < 1 ? 1.48 - 0.48 * (1 - Math.pow(1 - popT, 3)) : 1.0;
+      const finalScale = baseLabelScale * (c.scale ?? 1) * popBounce;
+      const alpha = Math.max(0, Math.min(1, (c.life / c.maxLife) * 1.45));
+
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = '800 22px "Bricolage Grotesque", sans-serif';
+      ctx.translate(c.x, c.y);
+      ctx.scale(finalScale, finalScale);
+      ctx.font = '800 21px "Bricolage Grotesque", sans-serif';
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.lineWidth = 5;
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
-      ctx.strokeText(c.text, c.x, c.y);
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.strokeText(c.text, 0, 0);
       ctx.fillStyle = c.color;
-      ctx.fillText(c.text, c.x, c.y);
+      ctx.fillText(c.text, 0, 0);
       ctx.restore();
     }
   }
@@ -7948,8 +8116,8 @@ export class GameRenderer {
     ctx.arc(width * 0.84, height * 0.2, width * 0.28, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Frame the full house cleanly (scaling smoothly from 2-story cottages up to 12-story megatowers & Sky Islands!)
-    const thumbSpec = getHouseMapSpec(mapId, proceduralSeed, team);
+    // 2. Frame the full house cleanly (use 'left' slot matching getHouseBlueprint/getHouseWallpaperRects so right procedural mirrors match!)
+    const thumbSpec = getHouseMapSpec(mapId, proceduralSeed, 'left');
     const worldSpanX =
       mapId === 'galleon' ? 1180 : Math.max(1060, (thumbSpec.footprintWidth ?? 720) + 280);
     const worldSpanY = Math.max(

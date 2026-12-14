@@ -1,16 +1,27 @@
+import { wrapAngleRad } from './rules.ts';
 import type {
   AimPreview,
+  BlockState,
   ClientToServerMessage,
+  DebrisState,
+  MatchRulesConfig,
+  NeighborState,
+  ProjectileState,
   RoomState,
   ServerToClientMessage,
+  ShockwaveState,
   SimEvent,
+  SkySurpriseState,
   TeamId,
   TemplateMapId,
+  TrampolineShieldState,
   Vec2,
   WeaponId,
   WorldMode,
   WorldSnapshot,
-} from './types';
+} from './types.ts';
+
+const PORTAL_SNAP_DIST_SQ = 250 * 250;
 
 export interface NetworkCallbacks {
   onWelcome?: (playerId: string) => void;
@@ -23,15 +34,21 @@ export interface NetworkCallbacks {
   onConnectionChange?: (connected: boolean) => void;
 }
 
+function lerpAngle(a: number, b: number, t: number): number {
+  return a + wrapAngleRad(b - a) * t;
+}
+
 /**
  * Real-time WebSocket client for browser-to-browser multiplayer rooms (no main screen required).
- * Uses snapshot interpolation so 30Hz authoritative server updates render at silky 120fps+.
+ * Uses low-allocation snapshot interpolation so 30Hz authoritative server updates render at silky 120fps+.
  */
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
+  private connectPromise: Promise<void> | null = null;
+  private connectReject: ((err: Error) => void) | null = null;
   private callbacks: NetworkCallbacks;
   private playerId: string | null = null;
-  private reconnectTimer: number | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldStayConnected = false;
 
   // Snapshot interpolation buffer
@@ -39,6 +56,16 @@ export class MultiplayerClient {
   private currSnap: WorldSnapshot | null = null;
   private lastSnapReceivedAt = 0;
   private snapIntervalMs = 34;
+
+  // Reusable lookup maps rebuilt ONLY when prevSnap changes (0 Map allocs per rendered frame!)
+  private indexedPrevSnap: WorldSnapshot | null = null;
+  private readonly prevBlocksMap = new Map<string, BlockState>();
+  private readonly prevDebrisMap = new Map<string, DebrisState>();
+  private readonly prevNeighborsMap = new Map<string, NeighborState>();
+  private readonly prevProjectilesMap = new Map<string, ProjectileState>();
+  private readonly prevShockwavesMap = new Map<string, ShockwaveState>();
+  private readonly prevSkyMap = new Map<string, SkySurpriseState>();
+  private readonly prevShieldsMap = new Map<string, TrampolineShieldState>();
 
   constructor(callbacks: NetworkCallbacks) {
     this.callbacks = callbacks;
@@ -52,20 +79,113 @@ export class MultiplayerClient {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
-  public connect(): Promise<void> {
-    this.shouldStayConnected = true;
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      return Promise.resolve();
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private clearLookupMaps(): void {
+    this.indexedPrevSnap = null;
+    this.prevBlocksMap.clear();
+    this.prevDebrisMap.clear();
+    this.prevNeighborsMap.clear();
+    this.prevProjectilesMap.clear();
+    this.prevShockwavesMap.clear();
+    this.prevSkyMap.clear();
+    this.prevShieldsMap.clear();
+  }
+
+  private ensurePrevMapsIndexed(prev: WorldSnapshot): void {
+    if (this.indexedPrevSnap === prev) return;
+    this.indexedPrevSnap = prev;
+
+    this.prevBlocksMap.clear();
+    for (let i = 0; i < prev.blocks.length; i++) {
+      const b = prev.blocks[i];
+      this.prevBlocksMap.set(b.id, b);
     }
 
-    return new Promise((resolve, reject) => {
+    this.prevDebrisMap.clear();
+    const prevDebris = prev.debris;
+    if (prevDebris) {
+      for (let i = 0; i < prevDebris.length; i++) {
+        const d = prevDebris[i];
+        this.prevDebrisMap.set(d.id, d);
+      }
+    }
+
+    this.prevNeighborsMap.clear();
+    for (let i = 0; i < prev.neighbors.length; i++) {
+      const n = prev.neighbors[i];
+      this.prevNeighborsMap.set(n.id, n);
+    }
+
+    this.prevProjectilesMap.clear();
+    for (let i = 0; i < prev.projectiles.length; i++) {
+      const p = prev.projectiles[i];
+      this.prevProjectilesMap.set(p.id, p);
+    }
+
+    this.prevShockwavesMap.clear();
+    const prevWaves = prev.shockwaves;
+    if (prevWaves) {
+      for (let i = 0; i < prevWaves.length; i++) {
+        const w = prevWaves[i];
+        this.prevShockwavesMap.set(w.id, w);
+      }
+    }
+
+    this.prevSkyMap.clear();
+    const prevSky = prev.skySurprises;
+    if (prevSky) {
+      for (let i = 0; i < prevSky.length; i++) {
+        const s = prevSky[i];
+        this.prevSkyMap.set(s.id, s);
+      }
+    }
+
+    this.prevShieldsMap.clear();
+    const prevShields = prev.trampolineShields;
+    if (prevShields) {
+      for (let i = 0; i < prevShields.length; i++) {
+        const sh = prevShields[i];
+        this.prevShieldsMap.set(sh.id, sh);
+      }
+    }
+  }
+
+  public connect(): Promise<void> {
+    this.shouldStayConnected = true;
+    this.clearReconnectTimer();
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return Promise.resolve();
+    }
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING && this.connectPromise) {
+      return this.connectPromise;
+    }
+
+    const promise = new Promise<void>((resolve, reject) => {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${proto}//${window.location.host}/ws`;
       const ws = new WebSocket(url);
       this.ws = ws;
 
       let settled = false;
+      const failOnce = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+      this.connectReject = failOnce;
+
       ws.onopen = () => {
+        if (this.ws !== ws) return;
+        this.connectPromise = null;
+        this.connectReject = null;
         this.callbacks.onConnectionChange?.(true);
         if (!settled) {
           settled = true;
@@ -74,45 +194,69 @@ export class MultiplayerClient {
       };
 
       ws.onerror = () => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('Could not connect to multiplayer server.'));
-        }
+        if (this.ws !== ws) return;
+        this.connectPromise = null;
+        this.connectReject = null;
+        failOnce(new Error('Could not connect to multiplayer server.'));
       };
 
       ws.onclose = () => {
-        this.callbacks.onConnectionChange?.(false);
+        if (this.ws !== ws) return;
         this.ws = null;
+        this.connectPromise = null;
+        this.connectReject = null;
+        this.callbacks.onConnectionChange?.(false);
+        failOnce(new Error('Multiplayer connection closed before opening.'));
         if (this.shouldStayConnected) {
-          this.reconnectTimer = window.setTimeout(() => {
-            this.connect().catch(() => {});
+          this.clearReconnectTimer();
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            if (this.shouldStayConnected) {
+              this.connect().catch(() => {});
+            }
           }, 1800);
         }
       };
 
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
         try {
-          const msg = JSON.parse(String(ev.data)) as ServerToClientMessage;
-          this.handleMessage(msg);
+          const parsed: unknown = JSON.parse(String(ev.data));
+          if (!parsed || typeof parsed !== 'object' || typeof (parsed as { type?: unknown }).type !== 'string') {
+            return;
+          }
+          this.handleMessage(parsed as ServerToClientMessage);
         } catch {
           // Ignore malformed packet
         }
       };
     });
+
+    this.connectPromise = promise;
+    return promise;
   }
 
   public disconnect(): void {
     this.shouldStayConnected = false;
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+    this.clearReconnectTimer();
+    const pendingReject = this.connectReject;
+    this.connectPromise = null;
+    this.connectReject = null;
+    const prevWs = this.ws;
+    this.ws = null;
+    if (prevWs) {
+      prevWs.onopen = null;
+      prevWs.onerror = null;
+      prevWs.onclose = null;
+      prevWs.onmessage = null;
+      prevWs.close();
+      this.callbacks.onConnectionChange?.(false);
     }
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
-    }
+    pendingReject?.(new Error('Disconnected before connection completed.'));
     this.prevSnap = null;
     this.currSnap = null;
+    this.lastSnapReceivedAt = 0;
+    this.clearLookupMaps();
   }
 
   private send(msg: ClientToServerMessage): void {
@@ -137,6 +281,7 @@ export class MultiplayerClient {
         this.prevSnap = msg.snapshot;
         this.currSnap = msg.snapshot;
         this.lastSnapReceivedAt = performance.now();
+        this.clearLookupMaps();
         this.callbacks.onMatchStarted?.(msg.snapshot);
         break;
       case 'world_snapshot': {
@@ -166,31 +311,31 @@ export class MultiplayerClient {
   }
 
   /**
-   * Produces a 120fps-interpolated WorldSnapshot between the last two server snapshots.
+   * Produces a 120fps-interpolated WorldSnapshot between the last two server snapshots
+   * using reusable lookup Maps, O(1) angle wrapping, and portal-warp snap protection.
    */
-  public getInterpolatedSnapshot(nowMs: number, localAimOverride: AimPreview | null): WorldSnapshot | null {
+  public getInterpolatedSnapshot(
+    nowMs: number = performance.now(),
+    localAimOverride: AimPreview | null = null
+  ): WorldSnapshot | null {
     if (!this.currSnap) return null;
-    if (!this.prevSnap) {
+    if (!this.prevSnap || this.prevSnap === this.currSnap) {
       return localAimOverride ? { ...this.currSnap, aim: localAimOverride } : this.currSnap;
     }
 
-    const alpha = Math.max(0, Math.min(1, (nowMs - this.lastSnapReceivedAt) / Math.max(16, this.snapIntervalMs)));
-    const prevBlocks = new Map(this.prevSnap.blocks.map((b) => [b.id, b]));
-    const prevDebris = new Map((this.prevSnap.debris ?? []).map((d) => [d.id, d]));
-    const prevNbrs = new Map(this.prevSnap.neighbors.map((n) => [n.id, n]));
-    const prevProjs = new Map(this.prevSnap.projectiles.map((p) => [p.id, p]));
-    const prevWaves = new Map((this.prevSnap.shockwaves ?? []).map((w) => [w.id, w]));
-    const prevSky = new Map((this.prevSnap.skySurprises ?? []).map((s) => [s.id, s]));
+    const effectiveNow = Number.isFinite(nowMs) ? nowMs : performance.now();
+    const alpha = Math.max(
+      0,
+      Math.min(1, (effectiveNow - this.lastSnapReceivedAt) / Math.max(16, this.snapIntervalMs))
+    );
+    if (alpha >= 0.999) {
+      return localAimOverride ? { ...this.currSnap, aim: localAimOverride } : this.currSnap;
+    }
 
-    const lerpAngle = (a: number, b: number, t: number) => {
-      let d = b - a;
-      while (d > Math.PI) d -= Math.PI * 2;
-      while (d < -Math.PI) d += Math.PI * 2;
-      return a + d * t;
-    };
+    this.ensurePrevMapsIndexed(this.prevSnap);
 
     const blocks = this.currSnap.blocks.map((b) => {
-      const p = prevBlocks.get(b.id);
+      const p = this.prevBlocksMap.get(b.id);
       if (!p) return b;
       return {
         ...b,
@@ -201,7 +346,7 @@ export class MultiplayerClient {
     });
 
     const debris = (this.currSnap.debris ?? []).map((d) => {
-      const p = prevDebris.get(d.id);
+      const p = this.prevDebrisMap.get(d.id);
       if (!p) return d;
       return {
         ...d,
@@ -213,7 +358,7 @@ export class MultiplayerClient {
     });
 
     const neighbors = this.currSnap.neighbors.map((n) => {
-      const p = prevNbrs.get(n.id);
+      const p = this.prevNeighborsMap.get(n.id);
       if (!p) return n;
       return {
         ...n,
@@ -225,18 +370,24 @@ export class MultiplayerClient {
     });
 
     const projectiles = this.currSnap.projectiles.map((pr) => {
-      const p = prevProjs.get(pr.id);
+      const p = this.prevProjectilesMap.get(pr.id);
       if (!p) return pr;
+      const dx = pr.x - p.x;
+      const dy = pr.y - p.y;
+      // Snap instead of stretching across the arena when a projectile teleports through a warp portal (>250px)
+      if (dx * dx + dy * dy > PORTAL_SNAP_DIST_SQ) {
+        return pr;
+      }
       return {
         ...pr,
-        x: p.x + (pr.x - p.x) * alpha,
-        y: p.y + (pr.y - p.y) * alpha,
+        x: p.x + dx * alpha,
+        y: p.y + dy * alpha,
         angle: lerpAngle(p.angle, pr.angle, alpha),
       };
     });
 
     const shockwaves = (this.currSnap.shockwaves ?? []).map((sw) => {
-      const p = prevWaves.get(sw.id);
+      const p = this.prevShockwavesMap.get(sw.id);
       if (!p) return sw;
       return {
         ...sw,
@@ -245,7 +396,7 @@ export class MultiplayerClient {
     });
 
     const skySurprises = (this.currSnap.skySurprises ?? []).map((s) => {
-      const p = prevSky.get(s.id);
+      const p = this.prevSkyMap.get(s.id);
       if (!p) return s;
       return {
         ...s,
@@ -253,6 +404,21 @@ export class MultiplayerClient {
         y: p.y + (s.y - p.y) * alpha,
       };
     });
+
+    const currShields = this.currSnap.trampolineShields;
+    const trampolineShields = currShields
+      ? currShields.map((sh) => {
+          const p = this.prevShieldsMap.get(sh.id);
+          if (!p) return sh;
+          return {
+            ...sh,
+            x: p.x + (sh.x - p.x) * alpha,
+            y: p.y + (sh.y - p.y) * alpha,
+            phase: p.phase + (sh.phase - p.phase) * alpha,
+            flashTimer: p.flashTimer + (sh.flashTimer - p.flashTimer) * alpha,
+          };
+        })
+      : undefined;
 
     return {
       ...this.currSnap,
@@ -262,6 +428,7 @@ export class MultiplayerClient {
       projectiles,
       shockwaves,
       skySurprises,
+      trampolineShields,
       aim: localAimOverride ?? this.currSnap.aim,
     };
   }
@@ -271,9 +438,10 @@ export class MultiplayerClient {
     mirrorMode?: boolean,
     enabledMaps?: TemplateMapId[],
     worldMode?: WorldMode,
-    worldSeed?: string
+    worldSeed?: string,
+    rules?: Partial<MatchRulesConfig>
   ): void {
-    this.send({ type: 'create_room', name, mirrorMode, enabledMaps, worldMode, worldSeed });
+    this.send({ type: 'create_room', name, mirrorMode, enabledMaps, worldMode, worldSeed, rules });
   }
 
   public joinRoom(code: string, name: string): void {
@@ -292,9 +460,10 @@ export class MultiplayerClient {
     mirrorMode: boolean,
     enabledMaps: TemplateMapId[],
     worldMode: WorldMode,
-    worldSeed: string
+    worldSeed: string,
+    rules?: Partial<MatchRulesConfig>
   ): void {
-    this.send({ type: 'update_map_settings', mirrorMode, enabledMaps, worldMode, worldSeed });
+    this.send({ type: 'update_map_settings', mirrorMode, enabledMaps, worldMode, worldSeed, rules });
   }
 
   public startMatch(): void {
@@ -309,10 +478,16 @@ export class MultiplayerClient {
     this.send({ type: 'leave_room' });
     this.prevSnap = null;
     this.currSnap = null;
+    this.lastSnapReceivedAt = 0;
+    this.clearLookupMaps();
   }
 
   public selectWeapon(weapon: WeaponId): void {
     this.send({ type: 'select_weapon', weapon });
+  }
+
+  public selectNeighbor(neighborId: string): void {
+    this.send({ type: 'select_neighbor', neighborId });
   }
 
   public sendAim(aim: AimPreview | null): void {
@@ -323,7 +498,11 @@ export class MultiplayerClient {
     this.send({ type: 'fire_shot', pull, weapon });
   }
 
-  public triggerAbility(): void {
-    this.send({ type: 'trigger_ability' });
+  public triggerAbility(targetWorld?: Vec2): void {
+    if (targetWorld) {
+      this.send({ type: 'trigger_ability', targetWorld });
+    } else {
+      this.send({ type: 'trigger_ability' });
+    }
   }
 }

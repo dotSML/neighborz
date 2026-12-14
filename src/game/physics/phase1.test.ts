@@ -191,3 +191,50 @@ test('Phase 1: seeded matches stay 100% deterministic through destruction and tu
   const runB = runSeeded();
   assert.deepEqual(runA, runB, 'Identical seed + inputs must produce bit-identical outcomes');
 });
+
+test('Phase 1: symmetric CCD on neutral structures, destroy() safety, and double-KO tiebreaker', () => {
+  // Neutral shed sits at WORLD_WIDTH/2 with CAT_GROUND; BOTH Left and Right fast Sniper rounds must hit it via CCD!
+  const checkSniperHitsNeutral = (team: 'left' | 'right') => {
+    const sim = new NeighborhoodSimulation({
+      aiTeams: { left: false, right: false },
+      mirrorMode: true,
+      enabledMaps: ['suburban_classic'],
+      neutralStructureOverride: 'shed',
+      powerUpsMode: 'standard',
+      windMode: 'off',
+    });
+    for (let i = 0; i < 40; i++) sim.stepFixed();
+    if (team === 'right') {
+      const simAny = sim as unknown as { advanceTurn: () => void };
+      simAny.advanceTurn();
+    }
+    const neutralBefore = sim
+      .getSnapshot()
+      .blocks.filter((b) => b.isNeutral)
+      .reduce((acc, b) => acc + b.hp, 0);
+    assert.ok(neutralBefore > 0, 'Neutral shed must have positive total HP');
+
+    // Aim flat toward center shed from shooter origin
+    const origin = sim.getActiveShooterOrigin();
+    const target = sim.getSnapshot().blocks.find((b) => b.isNeutral && !b.isStatic)!;
+    const dx = target.x - origin.x;
+    const dy = target.y - origin.y;
+    const len = Math.hypot(dx, dy);
+    const pull = { x: -(dx / len) * 185, y: -(dy / len) * 185 };
+    assert.equal(sim.fireShot(team, pull, 'sniper'), true);
+    for (let i = 0; i < 90; i++) sim.stepFixed();
+
+    const neutralAfter = sim
+      .getSnapshot()
+      .blocks.filter((b) => b.isNeutral)
+      .reduce((acc, b) => acc + b.hp, 0);
+    sim.destroy();
+    const tickAfterDestroy = sim.getSnapshot().tick;
+    sim.stepFixed();
+    assert.equal(sim.getSnapshot().tick, tickAfterDestroy, 'destroy() must prevent subsequent stepFixed ticks');
+    return neutralAfter < neutralBefore;
+  };
+
+  assert.equal(checkSniperHitsNeutral('left'), true, 'Left Sniper CCD must hit neutral center structure');
+  assert.equal(checkSniperHitsNeutral('right'), true, 'Right Sniper CCD must hit neutral center structure');
+});

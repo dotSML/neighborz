@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Dices, Eye, FlipHorizontal2, RotateCcw, Sparkles, X } from 'lucide-react';
-import { HOUSE_MAP_ORDER, HOUSE_MAPS } from '../game/houseBlueprints';
+import { ArrowLeft, Check, Copy, Dices, Eye, FlipHorizontal2, RotateCcw, Sparkles, Star, X } from 'lucide-react';
+import {
+  CLASSIC_PARTY_MAP_IDS,
+  EPIC_TEMPLATE_MAP_IDS,
+  HOUSE_MAP_ORDER,
+  HOUSE_MAPS,
+} from '../game/houseBlueprints';
 import {
   FEATURED_WORLD_SEEDS,
   WORLD_BIOMES,
@@ -11,7 +16,7 @@ import {
 import { renderHouseMapThumbnail } from '../game/renderer';
 import type { HouseMapId, TeamId, TemplateMapId, WorldBiomeId, WorldMode } from '../game/types';
 
-interface MapRosterModalProps {
+export interface MapRosterModalProps {
   worldMode: WorldMode;
   worldSeed: string;
   previewSeed: string;
@@ -29,8 +34,8 @@ interface MapRosterModalProps {
 }
 
 /**
- * Renders a pixel-accurate 1:1 miniature thumbnail of any handcrafted template OR seeded procedural house
- * (including biome skies, hills, architectural styles, props, ornaments & neighbors).
+ * Lazily renders a pixel-accurate 1:1 miniature thumbnail of any handcrafted template OR seeded procedural house
+ * using IntersectionObserver so opening the 20-map roster never causes a synchronous frame spike.
  */
 export function MapBlueprintSvg({
   mapId,
@@ -46,8 +51,30 @@ export function MapBlueprintSvg({
   className?: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '160px' }
+    );
+    io.observe(canvas);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     let lastW = Math.round(canvas.clientWidth);
@@ -64,16 +91,22 @@ export function MapBlueprintSvg({
     });
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [mapId, proceduralSeed, biomeId, team]);
+  }, [visible, mapId, proceduralSeed, biomeId, team]);
 
-  return <canvas ref={canvasRef} aria-hidden="true" className={`block ${className}`} />;
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className={`block ${className} ${visible ? '' : 'bg-gradient-to-b from-[#7ac9f7] to-[#cfefff]'}`}
+    />
+  );
 }
 
 const WORLD_MODE_OPTIONS: Array<{ id: WorldMode; label: string; desc: string }> = [
   {
     id: 'templates',
-    label: 'Templates',
-    desc: '16 handcrafted cathedrals, hanging gardens, opera palaces, 18-story spires & Sky Islands.',
+    label: `Templates (${HOUSE_MAP_ORDER.length})`,
+    desc: '4 Classic Party fortresses + 16 Epic landmarks (cathedrals, sky islands, 18-story spires).',
   },
   {
     id: 'procedural',
@@ -83,7 +116,7 @@ const WORLD_MODE_OPTIONS: Array<{ id: WorldMode; label: string; desc: string }> 
   {
     id: 'mixed',
     label: 'Mixed Street',
-    desc: 'Blends handcrafted architectural landmarks with seeded procedural worlds & landscapes.',
+    desc: 'Blends all 20 handcrafted maps with seeded procedural worlds & landscapes.',
   },
 ];
 
@@ -104,8 +137,24 @@ export function MapRosterModal({
   onClose,
 }: MapRosterModalProps) {
   const [copiedSeed, setCopiedSeed] = useState(false);
+  const [previewingLabel, setPreviewingLabel] = useState<string | null>(null);
   const enabledSet = new Set(enabledMaps);
   const allEnabled = enabledMaps.length === HOUSE_MAP_ORDER.length;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        if (previewingLabel) {
+          setPreviewingLabel(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, previewingLabel]);
 
   const cleanInputSeed = normalizeWorldSeed(worldSeed);
   const effectivePreviewSeed = cleanInputSeed || previewSeed || 'SKY-4829';
@@ -126,14 +175,127 @@ export function MapRosterModal({
     window.setTimeout(() => setCopiedSeed(false), 1600);
   };
 
+  const triggerMapPreview = (mapId: TemplateMapId) => {
+    if (!onPreviewMap) return;
+    onPreviewMap(mapId);
+    setPreviewingLabel(HOUSE_MAPS[mapId].name);
+  };
+
+  const triggerProceduralPreview = () => {
+    if (!onPreviewProcedural) return;
+    onPreviewProcedural(effectivePreviewSeed);
+    setPreviewingLabel(`Seed ${effectivePreviewSeed}`);
+  };
+
+  // Collapsed floating street-preview pill so the player sees 100% of the live street unobstructed!
+  if (previewingLabel) {
+    return (
+      <div className="fixed inset-x-0 top-0 z-30 pointer-events-none flex justify-center p-3 safe-hud-insets">
+        <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-[#fff8eb] border-[2.5px] border-[#1e293b] shadow-[0_5px_0_#1e293b] text-slate-900">
+          <Eye className="w-4 h-4 text-[#d9483b] shrink-0" />
+          <span className="font-display text-xs sm:text-sm font-extrabold whitespace-nowrap">
+            Previewing {previewingLabel}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPreviewingLabel(null)}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white border-2 border-[#1e293b] font-display text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Worlds
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-2.5 py-1 rounded-lg bg-[#d9483b] hover:bg-[#c53b2f] text-white border-2 border-[#1e293b] font-display text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const renderMapCard = (mapId: TemplateMapId, featured = false) => {
+    const spec = HOUSE_MAPS[mapId];
+    const isEnabled = enabledSet.has(mapId);
+    const isLastEnabled = isEnabled && enabledMaps.length <= 1;
+
+    return (
+      <div
+        key={mapId}
+        className={`flex flex-col justify-between rounded-xl border-2 p-2.5 transition-all ${
+          isEnabled
+            ? featured
+              ? 'bg-white border-[#d9483b] shadow-[0_3px_0_#96281e]'
+              : 'bg-white border-[#1e293b] shadow-[0_3px_0_#1e293b]'
+            : 'bg-[#f3ead8] border-[#c9b491] opacity-65'
+        }`}
+      >
+        <div>
+          <div className="rounded-lg border-2 border-[#1e293b]/20 mb-2 overflow-hidden bg-[#9bd6f5]">
+            <MapBlueprintSvg mapId={mapId} className="w-full h-32" />
+          </div>
+
+          <div className="flex items-baseline justify-between gap-2">
+            <h4 className="font-display text-sm font-extrabold text-slate-900 leading-tight">
+              {spec.name}
+            </h4>
+            <span className="font-mono-num text-[11px] font-bold text-slate-600 whitespace-nowrap shrink-0">
+              {spec.stories}
+            </span>
+          </div>
+          <p className="text-[11px] font-medium text-slate-600 mt-1 leading-snug">
+            {spec.tagline}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1.5 mt-3 pt-2.5 border-t border-slate-200">
+          <button
+            type="button"
+            aria-pressed={isEnabled}
+            aria-label={`${isEnabled ? 'Disable' : 'Enable'} ${spec.name}`}
+            disabled={isLastEnabled}
+            title={isLastEnabled ? 'At least one template must remain enabled' : undefined}
+            onClick={() => onToggleMap(mapId)}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border-2 font-bold text-xs transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+              isEnabled
+                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-[#1e293b]'
+                : 'bg-[#e7dcc7] hover:bg-[#dfd0b4] text-slate-700 border-slate-500'
+            }`}
+          >
+            {isEnabled && <Check className="w-3.5 h-3.5" />}
+            {isEnabled ? 'In Roster' : 'Excluded'}
+          </button>
+
+          {onPreviewMap && (
+            <button
+              type="button"
+              aria-label={`Preview ${spec.name} on street`}
+              title={`Preview ${spec.name} on street`}
+              onClick={() => triggerMapPreview(mapId)}
+              className="p-1.5 rounded-lg bg-[#fff8eb] hover:bg-amber-100 border-2 border-[#1e293b] text-slate-800 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              <Eye className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
       className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="map-roster-title"
+      onClick={onClose}
     >
-      <div className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl bg-[#fff8eb] border-[3px] border-[#1e293b] shadow-[0_8px_0_#1e293b] text-slate-900 overflow-hidden">
+      <div
+        className="w-full max-w-4xl max-h-[92dvh] flex flex-col rounded-2xl bg-[#fff8eb] border-[3px] border-[#1e293b] shadow-[0_8px_0_#1e293b] text-slate-900 overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b-2 border-[#e6d5b8] shrink-0">
           <div>
@@ -141,14 +303,14 @@ export function MapRosterModal({
               Worlds, Templates &amp; Seeds
             </h2>
             <p className="text-xs font-medium text-slate-600 mt-0.5">
-              Play vaulted Gothic cathedrals, hanging marble gardens, Belle-Epoque opera houses &amp; 18-story spires, or roll seeded worlds.
+              Choose from 4 fast-paced Classic Party fortresses, 16 Epic architectural landmarks, or infinite seeded worlds.
             </p>
           </div>
           <button
             type="button"
             aria-label="Close worlds and seeds"
             onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] flex items-center justify-center cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-xl bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] flex items-center justify-center cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             <X className="w-4 h-4" />
           </button>
@@ -167,7 +329,7 @@ export function MapRosterModal({
                   role="radio"
                   aria-checked={selected}
                   onClick={() => onChangeWorldMode(opt.id)}
-                  className={`text-left p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                  className={`text-left p-3 rounded-xl border-2 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                     selected
                       ? 'bg-[#2563eb] text-white border-[#1e293b] shadow-[0_3px_0_#1e293b]'
                       : 'bg-white text-slate-900 border-[#1e293b]/70 hover:bg-amber-50'
@@ -202,8 +364,8 @@ export function MapRosterModal({
                 {onPreviewProcedural && (
                   <button
                     type="button"
-                    onClick={() => onPreviewProcedural(effectivePreviewSeed)}
-                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border-2 border-[#1e293b] font-bold text-xs text-slate-900 cursor-pointer"
+                    onClick={triggerProceduralPreview}
+                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border-2 border-[#1e293b] font-bold text-xs text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   >
                     <Eye className="w-3.5 h-3.5" />
                     Preview on Street
@@ -225,7 +387,7 @@ export function MapRosterModal({
                 <button
                   type="button"
                   onClick={onRandomizeSeed}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#d9483b] hover:bg-[#c53b2f] text-white border-2 border-[#1e293b] shadow-[0_2px_0_#1e293b] font-display font-bold text-xs cursor-pointer active:translate-y-0.5"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#d9483b] hover:bg-[#c53b2f] text-white border-2 border-[#1e293b] shadow-[0_2px_0_#1e293b] font-display font-bold text-xs cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 >
                   <Dices className="w-4 h-4" />
                   Roll Seed
@@ -233,7 +395,7 @@ export function MapRosterModal({
                 <button
                   type="button"
                   onClick={handleCopySeed}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-amber-50 text-slate-900 border-2 border-[#1e293b] font-bold text-xs cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-amber-50 text-slate-900 border-2 border-[#1e293b] font-bold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 >
                   {copiedSeed ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   {copiedSeed ? 'Copied' : 'Copy'}
@@ -242,7 +404,7 @@ export function MapRosterModal({
                   <button
                     type="button"
                     onClick={() => onChangeWorldSeed('')}
-                    className="px-2.5 py-2 rounded-xl bg-white/80 hover:bg-white text-slate-700 border-2 border-slate-500 font-bold text-xs cursor-pointer"
+                    className="px-2.5 py-2 rounded-xl bg-white/80 hover:bg-white text-slate-700 border-2 border-slate-500 font-bold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   >
                     Auto Random
                   </button>
@@ -261,7 +423,7 @@ export function MapRosterModal({
                       key={item.seed}
                       type="button"
                       onClick={() => onChangeWorldSeed(item.seed)}
-                      className={`px-2.5 py-1 rounded-lg border-2 font-mono-num text-[11px] font-bold transition-colors cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg border-2 font-mono-num text-[11px] font-bold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                         active
                           ? 'bg-[#2563eb] text-white border-[#1e293b]'
                           : 'bg-white hover:bg-amber-50 text-slate-800 border-[#1e293b]/50'
@@ -342,7 +504,7 @@ export function MapRosterModal({
               aria-checked={mirrorMode}
               aria-label="Toggle Mirror Mode"
               onClick={() => onToggleMirrorMode(!mirrorMode)}
-              className={`font-display px-4 py-2 rounded-xl border-2 border-[#1e293b] font-extrabold text-xs tracking-wide transition-colors cursor-pointer shrink-0 shadow-[0_2px_0_#1e293b] active:translate-y-0.5 ${
+              className={`font-display px-4 py-2 rounded-xl border-2 border-[#1e293b] font-extrabold text-xs tracking-wide transition-colors cursor-pointer shrink-0 shadow-[0_2px_0_#1e293b] active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                 mirrorMode
                   ? 'bg-[#2563eb] text-white hover:bg-[#1d4ed8]'
                   : 'bg-white text-slate-800 hover:bg-amber-50'
@@ -352,86 +514,37 @@ export function MapRosterModal({
             </button>
           </div>
 
-          {/* 4. 6 Handcrafted Architectural House Templates */}
+          {/* 4. Featured Classic Party Fortresses (4) */}
           <div className={worldMode === 'procedural' ? 'opacity-65' : ''}>
-            <div className="flex items-baseline justify-between gap-2 mb-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+              <h3 className="font-display text-base font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Star className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" />
+                Classic Party Fortresses ({CLASSIC_PARTY_MAP_IDS.length})
+              </h3>
+              <span className="text-[11px] font-semibold text-slate-600">
+                Tight destructible 2–4 story houses tuned for punchy collapses &amp; tactical angles
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {CLASSIC_PARTY_MAP_IDS.map((mapId) => renderMapCard(mapId, true))}
+            </div>
+          </div>
+
+          {/* 5. Epic Handcrafted Architectural Landmarks (16) */}
+          <div className={worldMode === 'procedural' ? 'opacity-65' : ''}>
+            <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
               <h3 className="font-display text-base font-extrabold text-slate-900">
-                Handcrafted House Templates
+                Epic Architectural Landmarks ({EPIC_TEMPLATE_MAP_IDS.length})
               </h3>
               <span className="text-[11px] font-semibold text-slate-600">
                 {worldMode === 'procedural'
-                  ? 'Switch to Templates or Mixed to include these fortresses'
-                  : 'Toggle any template off to exclude it from random rolls'}
+                  ? 'Switch to Templates or Mixed to include handcrafted maps'
+                  : 'Toggle any map off to exclude it from random rolls'}
               </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {HOUSE_MAP_ORDER.map((mapId) => {
-                const spec = HOUSE_MAPS[mapId];
-                const isEnabled = enabledSet.has(mapId);
-                const isLastEnabled = isEnabled && enabledMaps.length <= 1;
-
-                return (
-                  <div
-                    key={mapId}
-                    className={`flex flex-col justify-between rounded-xl border-2 p-2.5 transition-all ${
-                      isEnabled
-                        ? 'bg-white border-[#1e293b] shadow-[0_3px_0_#1e293b]'
-                        : 'bg-[#f3ead8] border-[#c9b491] opacity-65'
-                    }`}
-                  >
-                    <div>
-                      {/* 1:1 Rendered In-Game House Preview */}
-                      <div className="rounded-lg border-2 border-[#1e293b]/20 mb-2 overflow-hidden bg-[#9bd6f5]">
-                        <MapBlueprintSvg mapId={mapId} className="w-full h-32" />
-                      </div>
-
-                      <div className="flex items-baseline justify-between gap-2">
-                        <h4 className="font-display text-sm font-extrabold text-slate-900 leading-tight">
-                          {spec.name}
-                        </h4>
-                        <span className="font-mono-num text-[11px] font-bold text-slate-600 whitespace-nowrap shrink-0">
-                          {spec.stories}
-                        </span>
-                      </div>
-                      <p className="text-[11px] font-medium text-slate-600 mt-1 leading-snug">
-                        {spec.tagline}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 mt-3 pt-2.5 border-t border-slate-200">
-                      <button
-                        type="button"
-                        aria-pressed={isEnabled}
-                        aria-label={`${isEnabled ? 'Disable' : 'Enable'} ${spec.name}`}
-                        disabled={isLastEnabled}
-                        title={isLastEnabled ? 'At least one template must remain enabled' : undefined}
-                        onClick={() => onToggleMap(mapId)}
-                        className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border-2 font-bold text-xs transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                          isEnabled
-                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-[#1e293b]'
-                            : 'bg-[#e7dcc7] hover:bg-[#dfd0b4] text-slate-700 border-slate-500'
-                        }`}
-                      >
-                        {isEnabled && <Check className="w-3.5 h-3.5" />}
-                        {isEnabled ? 'In Roster' : 'Excluded'}
-                      </button>
-
-                      {onPreviewMap && (
-                        <button
-                          type="button"
-                          aria-label={`Preview ${spec.name}`}
-                          title={`Preview ${spec.name} on street`}
-                          onClick={() => onPreviewMap(mapId)}
-                          className="p-1.5 rounded-lg bg-[#fff8eb] hover:bg-amber-100 border-2 border-[#1e293b] text-slate-800 cursor-pointer shrink-0"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+              {EPIC_TEMPLATE_MAP_IDS.map((mapId) => renderMapCard(mapId, false))}
             </div>
           </div>
         </div>
@@ -442,7 +555,7 @@ export function MapRosterModal({
             {worldMode === 'procedural'
               ? `Procedural Mode · Seed ${cleanInputSeed || 'Auto-Random'}`
               : worldMode === 'mixed'
-                ? `Mixed Mode · ${enabledMaps.length}/${HOUSE_MAP_ORDER.length} Templates + Procedural (${cleanInputSeed || 'Auto'})`
+                ? `Mixed Mode · ${enabledMaps.length}/${HOUSE_MAP_ORDER.length} Maps + Procedural (${cleanInputSeed || 'Auto'})`
                 : `Templates Mode · ${enabledMaps.length}/${HOUSE_MAP_ORDER.length} active`}
           </span>
 
@@ -451,16 +564,16 @@ export function MapRosterModal({
               <button
                 type="button"
                 onClick={onEnableAll}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-amber-50 border-2 border-[#1e293b] font-bold text-xs text-slate-900 cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-amber-50 border-2 border-[#1e293b] font-bold text-xs text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Enable All
+                Enable All ({HOUSE_MAP_ORDER.length})
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="font-display px-5 py-2 rounded-xl bg-[#d9483b] hover:bg-[#c53b2f] text-white font-bold text-sm border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5"
+              className="font-display px-5 py-2 rounded-xl bg-[#d9483b] hover:bg-[#c53b2f] text-white font-bold text-sm border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               Done
             </button>

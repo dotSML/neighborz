@@ -1,5 +1,5 @@
-import { WORLD_WIDTH } from './constants';
-import type { SimEvent, SimEventType } from './types';
+import { WORLD_WIDTH } from './constants.ts';
+import type { SimEvent, SimEventType } from './types.ts';
 
 /**
  * Pure helper mapping world X position to a subtle stereo pan [-0.76, +0.76]
@@ -24,20 +24,41 @@ export class SoundEngine {
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private reverbSend: GainNode | null = null;
+  private windSrc: AudioBufferSourceNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
   private whiteNoiseBuffer: AudioBuffer | null = null;
   private brownNoiseBuffer: AudioBuffer | null = null;
   private warmClipCurve: Float32Array<ArrayBuffer> | null = null;
   private muted = false;
+  private volume = 1.0;
   private lastEventTime = new Map<SimEventType, number>();
+  private lastBlastTime = -10;
+  private blastChainCount = 0;
 
   public isMuted(): boolean {
     return this.muted;
   }
 
+  public getVolume(): number {
+    return this.volume;
+  }
+
+  public setVolume(v: number): void {
+    const clamped = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : this.volume;
+    this.volume = clamped;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume * 0.88, this.ctx.currentTime, 0.015);
+    }
+  }
+
   public setMuted(m: boolean): void {
     this.muted = m;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(m ? 0 : 0.88, this.ctx.currentTime, 0.015);
+      this.masterGain.gain.setTargetAtTime(m ? 0 : this.volume * 0.88, this.ctx.currentTime, 0.015);
+    }
+    if (m && this.windGain && this.ctx) {
+      this.windGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
     }
   }
 
@@ -46,25 +67,75 @@ export class SoundEngine {
     return this.muted;
   }
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted || typeof window === 'undefined') return null;
+  /**
+   * Proactively creates/resumes AudioContext synchronously inside a trusted user gesture
+   * (pointerdown / keydown / button click) so iOS Safari / PWA never stay silently suspended.
+   */
+  public unlock(): void {
+    if (typeof window === 'undefined') return;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return null;
+      if (!AudioCtx) return;
       try {
         const ctx = new AudioCtx();
         this.ctx = ctx;
         this.initAudioGraph(ctx);
       } catch {
-        return null;
+        return;
       }
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    return this.ctx;
+  }
+
+  public dispose(): void {
+    if (this.windSrc) {
+      try {
+        this.windSrc.stop();
+        this.windSrc.disconnect();
+      } catch {
+        // Ignore already-stopped node
+      }
+      this.windSrc = null;
+    }
+    this.windFilter?.disconnect();
+    this.windGain?.disconnect();
+    this.windFilter = null;
+    this.windGain = null;
+
+    if (this.ctx) {
+      try {
+        this.ctx.close().catch(() => {});
+      } catch {
+        // Ignore close error
+      }
+      this.ctx = null;
+    }
+    this.masterGain = null;
+    this.compressor = null;
+    this.reverbSend = null;
+    this.whiteNoiseBuffer = null;
+    this.brownNoiseBuffer = null;
+    this.warmClipCurve = null;
+    this.lastEventTime.clear();
+    this.blastChainCount = 0;
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (this.muted || this.volume <= 0.001 || typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      this.unlock();
+    }
+    if (!this.ctx) return null;
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+      // Never schedule voices onto a suspended context (prevents autoplay bursts on later click!)
+      return null;
+    }
+    return this.ctx.state === 'running' ? this.ctx : null;
   }
 
   private initAudioGraph(ctx: AudioContext): void {
@@ -77,7 +148,7 @@ export class SoundEngine {
     compressor.release.setValueAtTime(0.14, ctx.currentTime);
 
     const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(this.muted ? 0 : 0.88, ctx.currentTime);
+    masterGain.gain.setValueAtTime(this.muted ? 0 : this.volume * 0.88, ctx.currentTime);
 
     masterGain.connect(compressor);
     compressor.connect(ctx.destination);
@@ -235,6 +306,15 @@ export class SoundEngine {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(dest);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore teardown race
+      }
+    };
     src.start(opts.startTime, offset, opts.duration + 0.02);
   }
 
@@ -277,8 +357,9 @@ export class SoundEngine {
     gain.gain.linearRampToValueAtTime(opts.volume, opts.startTime + atk);
     gain.gain.exponentialRampToValueAtTime(0.0008, opts.startTime + opts.duration);
 
+    let filter: BiquadFilterNode | null = null;
     if (opts.filterFreq) {
-      const filter = ctx.createBiquadFilter();
+      filter = ctx.createBiquadFilter();
       filter.type = opts.filterType ?? 'lowpass';
       filter.frequency.setValueAtTime(opts.filterFreq, opts.startTime);
       if (opts.filterQ !== undefined) filter.Q.setValueAtTime(opts.filterQ, opts.startTime);
@@ -288,16 +369,99 @@ export class SoundEngine {
       osc.connect(gain);
     }
     gain.connect(dest);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        filter?.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore teardown race
+      }
+    };
     osc.start(opts.startTime);
     osc.stop(opts.startTime + opts.duration + 0.02);
   }
 
-  public playStretch(ratio: number): void {
+  public playUiClick(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.createVoiceOutput(ctx, 0, 0.04);
+    this.triggerTone(ctx, out, {
+      startTime: now,
+      duration: 0.045,
+      type: 'triangle',
+      freqStart: this.pitchJitter(680, 0.08),
+      freqEnd: 420,
+      volume: 0.075,
+      attack: 0.002,
+      filterFreq: 1800,
+    });
+  }
+
+  public playTimerTick(secondsLeft = 5): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const urgency = Math.max(0, Math.min(1, (6 - secondsLeft) / 5));
+    const out = this.createVoiceOutput(ctx, 0, 0.08);
+    this.triggerTone(ctx, out, {
+      startTime: now,
+      duration: 0.065,
+      type: 'triangle',
+      freqStart: 540 + urgency * 340,
+      freqEnd: 380 + urgency * 220,
+      volume: 0.065 + urgency * 0.045,
+      attack: 0.002,
+      filterFreq: 2100,
+    });
+  }
+
+  public setWindAmbience(wind: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.brownNoiseBuffer || !this.masterGain) {
+      if (this.windGain && this.ctx) {
+        this.windGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+      }
+      return;
+    }
+    const mag = Math.min(1, Math.abs(wind) / 9);
+    if (!this.windSrc) {
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = this.brownNoiseBuffer;
+        src.loop = true;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(240 + mag * 360, ctx.currentTime);
+        filter.Q.setValueAtTime(1.4, ctx.currentTime);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.masterGain);
+        src.start();
+        this.windSrc = src;
+        this.windFilter = filter;
+        this.windGain = gain;
+      } catch {
+        return;
+      }
+    }
+    if (this.windFilter && this.windGain) {
+      const targetVol = mag < 0.14 ? 0 : 0.012 + mag * 0.032;
+      this.windFilter.frequency.setTargetAtTime(220 + mag * 420, ctx.currentTime, 0.25);
+      this.windGain.gain.setTargetAtTime(targetVol, ctx.currentTime, 0.25);
+    }
+  }
+
+  public playStretch(ratio: number, worldX?: number): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const clamped = Math.max(0, Math.min(1, ratio));
-    const out = this.createVoiceOutput(ctx, 0, 0.04);
+    const pan = worldX !== undefined ? computeSpatialPan(worldX) : 0;
+    const out = this.createVoiceOutput(ctx, pan, 0.04);
 
     // Taut elastic rubber-band creak (filtered short friction + woody pitch tension)
     this.triggerNoise(ctx, out, {
@@ -331,30 +495,36 @@ export class SoundEngine {
 
     switch (evt.type) {
       case 'shot_fired': {
-        const out = this.createVoiceOutput(ctx, pan, 0.22);
         const w = evt.weapon ?? 'cow';
+        // Sniper uses dedicated supersonic rifle crack (`sniper_fire`) — skip rubber slingshot twang overlap!
+        if (w === 'sniper') {
+          break;
+        }
+        const out = this.createVoiceOutput(ctx, pan, 0.22);
 
-        // Crisp elastic slingshot twang base on every launch
-        this.triggerTone(ctx, out, {
-          startTime: now,
-          duration: 0.14,
-          type: 'triangle',
-          freqStart: this.pitchJitter(175),
-          freqMid: { at: 0.04, freq: this.pitchJitter(410) },
-          freqEnd: this.pitchJitter(210),
-          volume: 0.13,
-          attack: 0.003,
-        });
-        this.triggerNoise(ctx, out, {
-          startTime: now,
-          duration: 0.07,
-          color: 'white',
-          filterType: 'bandpass',
-          freqStart: 1200,
-          freqEnd: 420,
-          q: 1.8,
-          volume: 0.09,
-        });
+        // Crisp elastic slingshot twang base on slung weapons (skip for tube-launched Babzooka)
+        if (w !== 'babzooka') {
+          this.triggerTone(ctx, out, {
+            startTime: now,
+            duration: 0.14,
+            type: 'triangle',
+            freqStart: this.pitchJitter(175),
+            freqMid: { at: 0.04, freq: this.pitchJitter(410) },
+            freqEnd: this.pitchJitter(210),
+            volume: 0.13,
+            attack: 0.003,
+          });
+          this.triggerNoise(ctx, out, {
+            startTime: now,
+            duration: 0.07,
+            color: 'white',
+            filterType: 'bandpass',
+            freqStart: 1200,
+            freqEnd: 420,
+            q: 1.8,
+            volume: 0.09,
+          });
+        }
 
         // Distinct weapon signature launch flavor!
         if (w === 'cannon') {
@@ -381,22 +551,22 @@ export class SoundEngine {
           // Punchy bazooka tube THOOMP + sizzling thruster whoosh
           this.triggerTone(ctx, out, {
             startTime: now,
-            duration: 0.22,
+            duration: 0.24,
             type: 'sine',
-            freqStart: 165,
-            freqEnd: 42,
-            volume: 0.26,
+            freqStart: 168,
+            freqEnd: 40,
+            volume: 0.3,
             attack: 0.002,
           });
           this.triggerNoise(ctx, out, {
-            startTime: now + 0.015,
-            duration: 0.32,
+            startTime: now + 0.012,
+            duration: 0.34,
             color: 'white',
             filterType: 'bandpass',
             freqStart: 820,
             freqEnd: 2400,
             q: 1.4,
-            volume: 0.16,
+            volume: 0.18,
             attack: 0.02,
           });
         } else if (w === 'boulder') {
@@ -430,6 +600,92 @@ export class SoundEngine {
             freqEnd: this.pitchJitter(1320),
             volume: 0.12,
           });
+        } else if (w === 'firework') {
+          // Bottle-rocket ignition fizz + rising whistle
+          this.triggerNoise(ctx, out, {
+            startTime: now,
+            duration: 0.22,
+            color: 'white',
+            filterType: 'highpass',
+            freqStart: 2400,
+            volume: 0.13,
+          });
+          this.triggerTone(ctx, out, {
+            startTime: now + 0.01,
+            duration: 0.2,
+            type: 'sine',
+            freqStart: 520,
+            freqEnd: 1380,
+            volume: 0.09,
+          });
+        } else if (w === 'banana') {
+          // Playful cartoon rubber zip-boing
+          this.triggerTone(ctx, out, {
+            startTime: now + 0.01,
+            duration: 0.18,
+            type: 'sine',
+            freqStart: 310,
+            freqMid: { at: 0.07, freq: 640 },
+            freqEnd: 420,
+            volume: 0.12,
+          });
+        } else if (w === 'holy') {
+          // Ethereal golden shimmer triad launch
+          [523.25, 659.25, 783.99].forEach((f, idx) => {
+            this.triggerTone(ctx, out, {
+              startTime: now + idx * 0.022,
+              duration: 0.22,
+              type: 'sine',
+              freqStart: f,
+              volume: 0.06,
+              attack: 0.01,
+            });
+          });
+        } else if (w === 'donkey') {
+          // Target flare ignition pop + hissing smoke jet
+          this.triggerNoise(ctx, out, {
+            startTime: now,
+            duration: 0.22,
+            color: 'white',
+            filterType: 'bandpass',
+            freqStart: 2200,
+            freqEnd: 1200,
+            q: 2.0,
+            volume: 0.13,
+          });
+        } else if (w === 'mole') {
+          // Churning subterranean drill rev
+          this.triggerTone(ctx, out, {
+            startTime: now,
+            duration: 0.2,
+            type: 'sawtooth',
+            freqStart: 95,
+            freqEnd: 185,
+            volume: 0.12,
+            filterFreq: 520,
+          });
+        } else if (w === 'boomerang') {
+          // Whirling aerodynamic blade whoosh
+          this.triggerNoise(ctx, out, {
+            startTime: now,
+            duration: 0.18,
+            color: 'white',
+            filterType: 'bandpass',
+            freqStart: 540,
+            freqEnd: 1280,
+            q: 2.6,
+            volume: 0.13,
+          });
+        } else if (w === 'magnet') {
+          // Electromagnetic coil charge hum
+          this.triggerTone(ctx, out, {
+            startTime: now,
+            duration: 0.2,
+            type: 'triangle',
+            freqStart: 260,
+            freqEnd: 680,
+            volume: 0.11,
+          });
         } else if (w === 'cow') {
           // Elastic cartoon boing launch!
           this.triggerTone(ctx, out, {
@@ -446,7 +702,20 @@ export class SoundEngine {
       }
 
       case 'explosion': {
-        if (this.shouldThrottle('explosion', now, 0.03)) return;
+        // Stagger rapid simultaneous multi-blasts (e.g. Banana Bomb 5-way / TNT chains) by 16ms up to 90ms cap!
+        const prevBlast = this.lastEventTime.get('explosion') ?? -10;
+        const t0 = Math.max(now, prevBlast + 0.016);
+        if (t0 - now > 0.09) return;
+        this.lastEventTime.set('explosion', t0);
+
+        if (now - this.lastBlastTime < 1.45) {
+          this.blastChainCount = Math.min(6, this.blastChainCount + 1);
+        } else {
+          this.blastChainCount = 0;
+        }
+        this.lastBlastTime = now;
+        const chainLift = 1 + this.blastChainCount * 0.045;
+
         const scale = Math.max(0.65, Math.min(1.6, ((evt.radius ?? 160) / 160) * (evt.intensity ?? 1)));
         const dur = 0.42 + scale * 0.22;
         const out = this.createVoiceOutput(ctx, pan, 0.48);
@@ -459,10 +728,10 @@ export class SoundEngine {
 
         // 1. Sub-bass chest-thump drop
         this.triggerTone(ctx, shaper, {
-          startTime: now,
+          startTime: t0,
           duration: dur * 0.85,
           type: 'sine',
-          freqStart: 122,
+          freqStart: 122 * Math.min(1.22, chainLift),
           freqMid: { at: 0.06, freq: 56 },
           freqEnd: 24,
           volume: 0.34 * Math.min(1.25, scale),
@@ -471,22 +740,22 @@ export class SoundEngine {
 
         // 2. Sharp initial detonation transient crack
         this.triggerNoise(ctx, out, {
-          startTime: now,
+          startTime: t0,
           duration: 0.045,
           color: 'white',
           filterType: 'highpass',
-          freqStart: 1650,
+          freqStart: 1650 * chainLift,
           volume: 0.22 * Math.min(1.2, scale),
           attack: 0.001,
         });
 
         // 3. Sweeping heavy brown-noise explosion rumble
         this.triggerNoise(ctx, shaper, {
-          startTime: now,
+          startTime: t0,
           duration: dur,
           color: 'brown',
           filterType: 'lowpass',
-          freqStart: 1150,
+          freqStart: 1150 * Math.min(1.25, chainLift),
           freqEnd: 130,
           q: 0.8,
           volume: 0.32 * Math.min(1.25, scale),
@@ -495,11 +764,11 @@ export class SoundEngine {
 
         // 4. Rolling fiery debris crackle tail
         this.triggerNoise(ctx, out, {
-          startTime: now + 0.04,
+          startTime: t0 + 0.04,
           duration: dur * 0.9,
           color: 'white',
           filterType: 'bandpass',
-          freqStart: 920,
+          freqStart: 920 * chainLift,
           freqEnd: 310,
           q: 1.3,
           volume: 0.13 * Math.min(1.2, scale),
@@ -690,27 +959,75 @@ export class SoundEngine {
       case 'impact_clack': {
         if (this.shouldThrottle('impact_clack', now, 0.04)) return;
         const intensity = Math.max(0.25, Math.min(1.2, evt.intensity ?? 0.55));
-        const out = this.createVoiceOutput(ctx, pan, 0.14);
-        // Hollow wooden knock + crisp contact tap
-        this.triggerTone(ctx, out, {
-          startTime: now,
-          duration: 0.07,
-          type: 'triangle',
-          freqStart: this.pitchJitter(240, 0.25),
-          freqEnd: this.pitchJitter(92, 0.2),
-          volume: 0.08 * intensity,
-          attack: 0.001,
-        });
-        this.triggerNoise(ctx, out, {
-          startTime: now,
-          duration: 0.032,
-          color: 'white',
-          filterType: 'bandpass',
-          freqStart: this.pitchJitter(1150, 0.3),
-          q: 2.0,
-          volume: 0.06 * intensity,
-          attack: 0.001,
-        });
+        const mat = (evt.text ?? 'wood').toLowerCase();
+        const out = this.createVoiceOutput(ctx, pan, mat === 'steel' ? 0.24 : 0.14);
+        if (mat === 'steel') {
+          // Resonant metallic steel clang!
+          [1120, 1790, 2640].forEach((f, idx) => {
+            this.triggerTone(ctx, out, {
+              startTime: now,
+              duration: 0.18 - idx * 0.03,
+              type: 'sine',
+              freqStart: this.pitchJitter(f, 0.1),
+              freqEnd: f * 0.985,
+              volume: (0.08 / (1 + idx * 0.5)) * intensity,
+              attack: 0.001,
+            });
+          });
+        } else if (mat === 'glass') {
+          // Crisp crystalline glass clink
+          [2420, 3560].forEach((f, idx) => {
+            this.triggerTone(ctx, out, {
+              startTime: now + idx * 0.008,
+              duration: 0.08,
+              type: 'sine',
+              freqStart: this.pitchJitter(f, 0.15),
+              volume: 0.065 * intensity,
+              attack: 0.001,
+            });
+          });
+        } else if (mat === 'brick' || mat === 'roof') {
+          // Solid masonry stone knock
+          this.triggerTone(ctx, out, {
+            startTime: now,
+            duration: 0.085,
+            type: 'sine',
+            freqStart: this.pitchJitter(145, 0.2),
+            freqEnd: 52,
+            volume: 0.1 * intensity,
+            attack: 0.001,
+          });
+          this.triggerNoise(ctx, out, {
+            startTime: now,
+            duration: 0.045,
+            color: 'brown',
+            filterType: 'lowpass',
+            freqStart: 620,
+            volume: 0.075 * intensity,
+            attack: 0.001,
+          });
+        } else {
+          // Hollow wooden knock + crisp contact tap
+          this.triggerTone(ctx, out, {
+            startTime: now,
+            duration: 0.07,
+            type: 'triangle',
+            freqStart: this.pitchJitter(240, 0.25),
+            freqEnd: this.pitchJitter(92, 0.2),
+            volume: 0.08 * intensity,
+            attack: 0.001,
+          });
+          this.triggerNoise(ctx, out, {
+            startTime: now,
+            duration: 0.032,
+            color: 'white',
+            filterType: 'bandpass',
+            freqStart: this.pitchJitter(1150, 0.3),
+            q: 2.0,
+            volume: 0.06 * intensity,
+            attack: 0.001,
+          });
+        }
         break;
       }
 
@@ -1507,6 +1824,318 @@ export class SoundEngine {
             volume: 0.11,
             attack: 0.01,
           });
+        });
+        break;
+      }
+
+      case 'grill_ignite': {
+        const out = this.createVoiceOutput(ctx, pan, 0.22);
+        // Pressurized propane hiss + rising gas valve whine
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.26,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 2800,
+          freqEnd: 4600,
+          q: 1.8,
+          volume: 0.16,
+          attack: 0.006,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.22,
+          type: 'sine',
+          freqStart: 540,
+          freqEnd: 1360,
+          volume: 0.08,
+        });
+        break;
+      }
+
+      case 'tv_zap': {
+        if (this.shouldThrottle('tv_zap', now, 0.05)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.3);
+        // Short-circuit electric arc crackle + CRT discharge pop
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.16,
+          type: 'sawtooth',
+          freqStart: 1420,
+          freqMid: { at: 0.05, freq: 380 },
+          freqEnd: 1850,
+          volume: 0.12,
+          filterFreq: 2800,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.14,
+          color: 'white',
+          filterType: 'highpass',
+          freqStart: 2600,
+          volume: 0.14,
+          attack: 0.001,
+        });
+        break;
+      }
+
+      case 'couch_bounce': {
+        if (this.shouldThrottle('couch_bounce', now, 0.05)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.18);
+        // Springy mattress coil BOING!
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.22,
+          type: 'sine',
+          freqStart: 150,
+          freqMid: { at: 0.07, freq: 360 },
+          freqEnd: 210,
+          volume: 0.16,
+          attack: 0.003,
+        });
+        break;
+      }
+
+      case 'steel_ricochet': {
+        if (this.shouldThrottle('steel_ricochet', now, 0.045)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.32);
+        // Classic metallic bullet/cannonball ricochet ZING!
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.22,
+          type: 'sine',
+          freqStart: this.pitchJitter(1850, 0.14),
+          freqMid: { at: 0.06, freq: 2980 },
+          freqEnd: 940,
+          volume: 0.14,
+          attack: 0.001,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.16,
+          type: 'triangle',
+          freqStart: 1220,
+          freqEnd: 1180,
+          volume: 0.08,
+          attack: 0.001,
+        });
+        break;
+      }
+
+      case 'fuse_tick': {
+        if (this.shouldThrottle('fuse_tick', now, 0.08)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.08);
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.045,
+          type: 'triangle',
+          freqStart: 920,
+          freqEnd: 620,
+          volume: 0.085,
+          attack: 0.001,
+        });
+        break;
+      }
+
+      case 'mole_dig': {
+        if (this.shouldThrottle('mole_dig', now, 0.05)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.22);
+        // Subterranean drill crunch + gravel chew
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.2,
+          type: 'sawtooth',
+          freqStart: 135,
+          freqEnd: 65,
+          volume: 0.16,
+          filterFreq: 480,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.18,
+          color: 'brown',
+          filterType: 'bandpass',
+          freqStart: 540,
+          freqEnd: 240,
+          q: 1.5,
+          volume: 0.2,
+        });
+        break;
+      }
+
+      case 'boomerang_whip': {
+        const out = this.createVoiceOutput(ctx, pan, 0.24);
+        // Crisp snapping boomerang reversal whoosh
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.2,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 480,
+          freqEnd: 1950,
+          q: 2.4,
+          volume: 0.16,
+          attack: 0.01,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.16,
+          type: 'sine',
+          freqStart: 380,
+          freqMid: { at: 0.06, freq: 860 },
+          freqEnd: 460,
+          volume: 0.12,
+        });
+        break;
+      }
+
+      case 'magnet_pull': {
+        if (this.shouldThrottle('magnet_pull', now, 0.14)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.28);
+        // Resonant magnetic tractor hum
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.22,
+          type: 'sine',
+          freqStart: 190,
+          freqEnd: 340,
+          volume: 0.1,
+          attack: 0.02,
+        });
+        break;
+      }
+
+      case 'magnet_burst': {
+        const out = this.createVoiceOutput(ctx, pan, 0.44);
+        // Punchy EMP bass drop + electric crackle
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.34,
+          type: 'sine',
+          freqStart: 220,
+          freqEnd: 32,
+          volume: 0.28,
+          attack: 0.002,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.22,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 2400,
+          freqEnd: 640,
+          q: 1.6,
+          volume: 0.18,
+          attack: 0.002,
+        });
+        break;
+      }
+
+      case 'crate_break': {
+        const out = this.createVoiceOutput(ctx, pan, 0.36);
+        // Crisp wooden smash + golden bonus chime!
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.09,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 1350,
+          freqEnd: 520,
+          q: 1.8,
+          volume: 0.16,
+          attack: 0.001,
+        });
+        [587.33, 783.99, 1046.5, 1318.5].forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + 0.02 + idx * 0.045,
+            duration: 0.24,
+            type: 'sine',
+            freqStart: f,
+            volume: 0.11,
+            attack: 0.004,
+          });
+        });
+        break;
+      }
+
+      case 'trampoline_deflect': {
+        const out = this.createVoiceOutput(ctx, pan, 0.26);
+        // Sci-fi trampoline energy boing!
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.24,
+          type: 'sine',
+          freqStart: 220,
+          freqMid: { at: 0.06, freq: 720 },
+          freqEnd: 480,
+          volume: 0.18,
+          attack: 0.002,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now + 0.02,
+          duration: 0.18,
+          type: 'triangle',
+          freqStart: 880,
+          freqEnd: 1320,
+          volume: 0.07,
+        });
+        break;
+      }
+
+      case 'duct_tape_repair': {
+        const out = this.createVoiceOutput(ctx, pan, 0.24);
+        // Classic duct-tape rip + cheerful repair chime!
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.14,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 1800,
+          freqEnd: 3400,
+          q: 2.2,
+          volume: 0.13,
+        });
+        [440, 554.37, 659.25].forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + 0.08 + idx * 0.055,
+            duration: 0.22,
+            type: 'triangle',
+            freqStart: f,
+            volume: 0.095,
+          });
+        });
+        break;
+      }
+
+      case 'storm_strike': {
+        const out = this.createVoiceOutput(ctx, pan, 0.58);
+        // Jagged thunderbolt crack + rolling sub-bass thunderclap!
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.08,
+          color: 'white',
+          filterType: 'highpass',
+          freqStart: 1900,
+          volume: 0.26,
+          attack: 0.001,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.55,
+          type: 'sine',
+          freqStart: 115,
+          freqEnd: 24,
+          volume: 0.32,
+          attack: 0.002,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now + 0.03,
+          duration: 0.62,
+          color: 'brown',
+          filterType: 'lowpass',
+          freqStart: 840,
+          freqEnd: 95,
+          volume: 0.28,
         });
         break;
       }

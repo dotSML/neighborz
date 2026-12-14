@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { SlidersHorizontal, Sparkles, Swords, Wind, X } from 'lucide-react';
 import { CLASSIC_PARTY_MAP_IDS, HOUSE_MAP_ORDER } from '../game/houseBlueprints';
 import type {
@@ -10,20 +11,22 @@ import type {
   WorldMode,
 } from '../game/types';
 
-export const DEFAULT_MATCH_RULES: MatchRulesConfig = {
+export const DEFAULT_QUICK_MATCH_RULES: MatchRulesConfig = {
   teamSizeLeft: 4,
   teamSizeRight: 4,
-  turnTimeLimit: 30,
-  windMode: 'chaotic',
-  turnOrder: 'fixed',
-  powerUpsMode: 'chaotic',
-  suddenDeathTurn: 16,
+  turnTimeLimit: 26,
+  windMode: 'gentle',
+  turnOrder: 'pick',
+  powerUpsMode: 'standard',
+  suddenDeathTurn: 12,
   aiDifficulty: 'normal',
   bonusWeapons: true,
   magnetBombEnabled: true,
 };
 
-interface MatchSetupModalProps {
+export const DEFAULT_MATCH_RULES: MatchRulesConfig = DEFAULT_QUICK_MATCH_RULES;
+
+export interface MatchSetupModalProps {
   rules: MatchRulesConfig;
   worldMode: WorldMode;
   mirrorMode: boolean;
@@ -55,6 +58,17 @@ export function MatchSetupModal({
   onStartLocalPvp,
   onClose,
 }: MatchSetupModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const patch = (partial: Partial<MatchRulesConfig>) => {
     onChangeRules({ ...rules, ...partial });
   };
@@ -70,8 +84,12 @@ export function MatchSetupModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="match-setup-title"
+      onClick={onClose}
     >
-      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-2xl bg-[#fff8eb] border-[3px] border-[#1e293b] shadow-[0_8px_0_#1e293b] text-slate-900 overflow-hidden">
+      <div
+        className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-2xl bg-[#fff8eb] border-[3px] border-[#1e293b] shadow-[0_8px_0_#1e293b] text-slate-900 overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b-2 border-[#e6d5b8] shrink-0">
           <div className="flex items-center gap-2.5">
@@ -91,7 +109,7 @@ export function MatchSetupModal({
             type="button"
             aria-label="Close match setup"
             onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] flex items-center justify-center cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-xl bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] flex items-center justify-center cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             <X className="w-4 h-4" />
           </button>
@@ -114,7 +132,7 @@ export function MatchSetupModal({
                       key={p.label}
                       type="button"
                       onClick={() => patch({ teamSizeLeft: p.left, teamSizeRight: p.right })}
-                      className={`px-2.5 py-1 rounded-lg border-2 font-mono-num text-xs font-extrabold cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg border-2 font-mono-num text-xs font-extrabold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                         active
                           ? 'bg-[#2563eb] text-white border-[#1e293b]'
                           : 'bg-white text-slate-800 border-[#1e293b]/50 hover:bg-amber-50'
@@ -135,7 +153,7 @@ export function MatchSetupModal({
                     type="button"
                     aria-label="Decrease Maple team size"
                     onClick={() => patch({ teamSizeLeft: Math.max(1, rules.teamSizeLeft - 1) })}
-                    className="w-7 h-7 rounded-lg bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] font-extrabold text-sm cursor-pointer"
+                    className="w-7 h-7 rounded-lg bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] font-extrabold text-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   >
                     −
                   </button>
@@ -146,7 +164,7 @@ export function MatchSetupModal({
                     type="button"
                     aria-label="Increase Maple team size"
                     onClick={() => patch({ teamSizeLeft: Math.min(6, rules.teamSizeLeft + 1) })}
-                    className="w-7 h-7 rounded-lg bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] font-extrabold text-sm cursor-pointer"
+                    className="w-7 h-7 rounded-lg bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] font-extrabold text-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   >
                     +
                   </button>
@@ -160,7 +178,7 @@ export function MatchSetupModal({
                     type="button"
                     aria-label="Decrease Oak team size"
                     onClick={() => patch({ teamSizeRight: Math.max(1, rules.teamSizeRight - 1) })}
-                    className="w-7 h-7 rounded-lg bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] font-extrabold text-sm cursor-pointer"
+                    className="w-7 h-7 rounded-lg bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] font-extrabold text-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   >
                     −
                   </button>
@@ -171,7 +189,7 @@ export function MatchSetupModal({
                     type="button"
                     aria-label="Increase Oak team size"
                     onClick={() => patch({ teamSizeRight: Math.min(6, rules.teamSizeRight + 1) })}
-                    className="w-7 h-7 rounded-lg bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] font-extrabold text-sm cursor-pointer"
+                    className="w-7 h-7 rounded-lg bg-[#f6e7cb] hover:bg-[#ebd5ae] border-2 border-[#1e293b] font-extrabold text-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   >
                     +
                   </button>
@@ -187,14 +205,18 @@ export function MatchSetupModal({
               {[
                 { id: 'classic' as const, label: 'Classic Party (4)', active: isClassicPack && !mirrorMode },
                 { id: 'symmetrical' as const, label: 'Random Symmetrical', active: worldMode === 'procedural' && mirrorMode },
-                { id: 'all_templates' as const, label: `All ${HOUSE_MAP_ORDER.length} Maps`, active: worldMode === 'templates' && enabledMaps.length === HOUSE_MAP_ORDER.length },
+                {
+                  id: 'all_templates' as const,
+                  label: `All ${HOUSE_MAP_ORDER.length} Maps`,
+                  active: worldMode === 'templates' && enabledMaps.length === HOUSE_MAP_ORDER.length,
+                },
                 { id: 'procedural' as const, label: 'Procedural Mixed', active: worldMode === 'mixed' },
               ].map((preset) => (
                 <button
                   key={preset.id}
                   type="button"
                   onClick={() => onApplyMapPreset(preset.id)}
-                  className={`px-2.5 py-2 rounded-xl border-2 font-display text-xs font-extrabold cursor-pointer ${
+                  className={`px-2.5 py-2 rounded-xl border-2 font-display text-xs font-extrabold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                     preset.active
                       ? 'bg-[#2563eb] text-white border-[#1e293b] shadow-[0_2px_0_#1e293b]'
                       : 'bg-white text-slate-800 border-[#1e293b]/50 hover:bg-amber-50'
@@ -211,13 +233,13 @@ export function MatchSetupModal({
             {/* Turn Timer */}
             <div className="p-3 rounded-xl bg-white border-2 border-[#1e293b]/80 flex flex-col gap-1.5">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Turn Timer</span>
-              <div className="grid grid-cols-3 gap-1.5">
-                {([0, 15, 30] as const).map((sec) => (
+              <div className="grid grid-cols-4 gap-1.5">
+                {([0, 15, 26, 30] as const).map((sec) => (
                   <button
                     key={sec}
                     type="button"
                     onClick={() => patch({ turnTimeLimit: sec })}
-                    className={`py-1.5 rounded-lg border-2 font-mono-num text-xs font-extrabold cursor-pointer ${
+                    className={`py-1.5 rounded-lg border-2 font-mono-num text-xs font-extrabold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                       rules.turnTimeLimit === sec
                         ? 'bg-[#d9483b] text-white border-[#1e293b]'
                         : 'bg-[#f6e7cb]/60 text-slate-800 border-slate-300'
@@ -241,7 +263,7 @@ export function MatchSetupModal({
                     key={wm}
                     type="button"
                     onClick={() => patch({ windMode: wm })}
-                    className={`py-1.5 rounded-lg border-2 font-display text-xs font-extrabold capitalize cursor-pointer ${
+                    className={`py-1.5 rounded-lg border-2 font-display text-xs font-extrabold capitalize cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                       rules.windMode === wm
                         ? 'bg-[#2563eb] text-white border-[#1e293b]'
                         : 'bg-[#f6e7cb]/60 text-slate-800 border-slate-300'
@@ -267,7 +289,7 @@ export function MatchSetupModal({
                     key={opt.id}
                     type="button"
                     onClick={() => patch({ turnOrder: opt.id })}
-                    className={`py-1.5 rounded-lg border-2 font-display text-xs font-extrabold cursor-pointer ${
+                    className={`py-1.5 rounded-lg border-2 font-display text-xs font-extrabold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                       rules.turnOrder === opt.id
                         ? 'bg-[#2563eb] text-white border-[#1e293b]'
                         : 'bg-[#f6e7cb]/60 text-slate-800 border-slate-300'
@@ -291,7 +313,7 @@ export function MatchSetupModal({
                     key={pm}
                     type="button"
                     onClick={() => patch({ powerUpsMode: pm })}
-                    className={`py-1.5 rounded-lg border-2 font-display text-xs font-extrabold capitalize cursor-pointer ${
+                    className={`py-1.5 rounded-lg border-2 font-display text-xs font-extrabold capitalize cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                       rules.powerUpsMode === pm
                         ? 'bg-amber-500 text-[#0f172a] border-[#1e293b]'
                         : 'bg-[#f6e7cb]/60 text-slate-800 border-slate-300'
@@ -312,7 +334,7 @@ export function MatchSetupModal({
                     key={t}
                     type="button"
                     onClick={() => patch({ suddenDeathTurn: t })}
-                    className={`py-1.5 rounded-lg border-2 font-mono-num text-xs font-extrabold cursor-pointer ${
+                    className={`py-1.5 rounded-lg border-2 font-mono-num text-xs font-extrabold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                       rules.suddenDeathTurn === t
                         ? 'bg-red-600 text-white border-[#1e293b]'
                         : 'bg-[#f6e7cb]/60 text-slate-800 border-slate-300'
@@ -333,7 +355,7 @@ export function MatchSetupModal({
                     key={diff}
                     type="button"
                     onClick={() => patch({ aiDifficulty: diff })}
-                    className={`py-1.5 rounded-lg border-2 font-display text-xs font-extrabold capitalize cursor-pointer ${
+                    className={`py-1.5 rounded-lg border-2 font-display text-xs font-extrabold capitalize cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                       rules.aiDifficulty === diff
                         ? 'bg-emerald-600 text-white border-[#1e293b]'
                         : 'bg-[#f6e7cb]/60 text-slate-800 border-slate-300'
@@ -380,7 +402,7 @@ export function MatchSetupModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-white hover:bg-amber-50 border-2 border-[#1e293b] font-bold text-xs text-slate-900 cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-white hover:bg-amber-50 border-2 border-[#1e293b] font-bold text-xs text-slate-900 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             Save &amp; Close
           </button>
@@ -389,14 +411,14 @@ export function MatchSetupModal({
             <button
               type="button"
               onClick={onStartLocalPvp}
-              className="font-display px-4 py-2 rounded-xl bg-[#fff8eb] hover:bg-amber-100 text-slate-900 font-bold text-sm border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5"
+              className="font-display px-4 py-2 rounded-xl bg-[#fff8eb] hover:bg-amber-100 text-slate-900 font-bold text-sm border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               Pass &amp; Play
             </button>
             <button
               type="button"
               onClick={onStartSolo}
-              className="font-display px-5 py-2 rounded-xl bg-[#d9483b] hover:bg-[#c53b2f] text-white font-bold text-sm border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5"
+              className="font-display px-5 py-2 rounded-xl bg-[#d9483b] hover:bg-[#c53b2f] text-white font-bold text-sm border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               Launch vs AI
             </button>

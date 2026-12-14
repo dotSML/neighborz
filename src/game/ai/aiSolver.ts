@@ -6,13 +6,16 @@ import {
   MIN_PULL_DISTANCE,
   RIGHT_HOUSE_X,
   WEAPONS,
+  WORLD_WIDTH,
 } from '../constants.ts';
 import { computeSlingshotVelocity, predictTrajectory, raycastSegmentAgainstOBB } from '../rules.ts';
 import type {
   AiDifficulty,
   BlockState,
+  MysteryBoxState,
   NeighborState,
   ProjectileState,
+  SkySurpriseState,
   TeamId,
   TrampolineShieldState,
   Vec2,
@@ -25,6 +28,7 @@ export interface AiShotPlan {
   targetKind: 'neighbor' | 'crate' | 'prop' | 'beam';
   plannedTriggerAtX?: number;
   plannedSteerTarget?: Vec2;
+  shouldUseAbility?: boolean;
 }
 
 export interface AiWorldContext {
@@ -37,6 +41,8 @@ export interface AiWorldContext {
   blocks: ReadonlyArray<BlockState>;
   neighbors: ReadonlyArray<NeighborState>;
   trampolineShields: ReadonlyArray<TrampolineShieldState>;
+  mysteryBoxes?: ReadonlyArray<MysteryBoxState>;
+  skySurprises?: ReadonlyArray<SkySurpriseState>;
   rng: () => number;
 }
 
@@ -120,7 +126,7 @@ function scoreCandidateArc(
   let minDist = Infinity;
   let blockedEarly = false;
   let hitsShield = false;
-  let prev = ctx.shooterOrigin;
+  let prevRayPt = ctx.shooterOrigin;
   const ownHouseX = ctx.team === 'left' ? LEFT_HOUSE_X : RIGHT_HOUSE_X;
 
   for (let i = 0; i < pts.length; i++) {
@@ -140,22 +146,24 @@ function scoreCandidateArc(
       }
     }
 
-    // Ignore own house during exit window
+    // Ignore own house during exit window; sweep full prevRayPt -> pt segment so no odd-step raycast holes occur!
     const pastOwnHouse = Math.abs(pt.x - ownHouseX) > 420;
-    if (pastOwnHouse && i % 2 === 0) {
+    if (!pastOwnHouse) {
+      prevRayPt = pt;
+    } else if (i % 2 === 0 || i === pts.length - 1) {
       for (let bIdx = 0; bIdx < ctx.blocks.length; bIdx++) {
         const blk = ctx.blocks[bIdx];
         if (!blk.isStatic && blk.material !== 'steel' && blk.material !== 'brick') continue;
         if (Math.hypot(blk.x - target.x, blk.y - target.y) < 110) continue; // Target's own cover is fine
-        const hit = raycastSegmentAgainstOBB(prev, pt, blk, blk.w, blk.h, blk.angle, 14);
+        const hit = raycastSegmentAgainstOBB(prevRayPt, pt, blk, blk.w, blk.h, blk.angle, 14);
         if (hit) {
           blockedEarly = true;
           break;
         }
       }
+      prevRayPt = pt;
     }
     if (blockedEarly) break;
-    prev = pt;
   }
 
   return { minDist, blockedEarly, hitsShield };
@@ -191,13 +199,31 @@ export function planSmartAiShot(ctx: AiWorldContext): AiShotPlan {
     });
   }
 
-  // 2. Neutral Golden Bonus Crates (huge strategic value for Trampoline Shield / Repair / Overcharge!)
+  // 2. Neutral Golden Bonus Crates & mid-street Mystery Boxes / Sky Surprises
   for (const blk of ctx.blocks) {
     if (blk.propKind === 'bonus_crate') {
       candidates.push({
         pos: { x: blk.x, y: blk.y },
         kind: 'crate',
         score: (94 + ctx.rng() * 24) * params.cratePriority,
+      });
+    }
+  }
+  if (ctx.mysteryBoxes) {
+    for (const box of ctx.mysteryBoxes) {
+      candidates.push({
+        pos: { x: box.x, y: box.y },
+        kind: 'crate',
+        score: (88 + ctx.rng() * 20) * params.cratePriority,
+      });
+    }
+  }
+  if (ctx.skySurprises && ctx.weapon === 'sniper') {
+    for (const sky of ctx.skySurprises) {
+      candidates.push({
+        pos: { x: sky.x, y: sky.y },
+        kind: 'crate',
+        score: (92 + ctx.rng() * 22) * params.cratePriority,
       });
     }
   }
@@ -335,9 +361,13 @@ export function planSmartAiShot(ctx: AiWorldContext): AiShotPlan {
     py = (py / mag) * MAX_PULL_DISTANCE;
   }
 
+  // Roll mid-flight ability willingness ONCE per turn (never per-tick at 120Hz!)
+  const shouldUseAbility = ctx.rng() < params.abilityChance;
+
   return {
     ...chosen,
     pull: { x: px, y: py },
+    shouldUseAbility,
   };
 }
 
@@ -354,31 +384,44 @@ export function shouldAiTriggerMidFlightAbility(
     return { trigger: false };
   }
 
+  // Respect once-per-turn ability roll when available (fallback to rng roll for standalone unit tests)
+  if (plan && plan.shouldUseAbility === false) {
+    return { trigger: false };
+  }
   const params = DIFFICULTY_PARAMS[difficulty];
+  const allowTrigger = () =>
+    plan && plan.shouldUseAbility !== undefined ? plan.shouldUseAbility : rng() < params.abilityChance;
+
   const dir = proj.team === 'left' ? 1 : -1;
   const targetX = plan?.targetPos.x ?? (proj.team === 'left' ? RIGHT_HOUSE_X : LEFT_HOUSE_X);
+  const triggerX = plan?.plannedTriggerAtX ?? targetX;
   const distXToTarget = (targetX - proj.x) * dir;
+  const pastCenterTerrain = (proj.x - WORLD_WIDTH * 0.5) * dir > 180;
 
   switch (proj.weapon) {
     case 'cannon': {
-      // Split into 3 spread shells ~280-420px in front of the target facade!
+      // Split into 3 spread shells ~140-410px in front of the target facade!
       if ((distXToTarget < 410 && distXToTarget > 140 && proj.age > 0.45) || proj.age > 1.15) {
-        return { trigger: rng() < params.abilityChance };
+        return { trigger: allowTrigger() };
       }
       return { trigger: false };
     }
     case 'bird': {
       // Flap upward whenever descending too early before reaching enemy house!
       if (distXToTarget > 240 && proj.vy > 2.4 && proj.y > GROUND_Y - 520 && proj.age > 0.4) {
-        return { trigger: rng() < params.abilityChance };
+        return { trigger: allowTrigger() };
       }
       return { trigger: false };
     }
     case 'firework': {
-      // Redirect heading directly into the planned target once past peak!
-      if (proj.age > 0.65 && (proj.vy > -1.5 || distXToTarget < 650)) {
+      // Gate steering past center-valley mountains/structures so AI doesn't steer straight into rocks!
+      if (
+        proj.age > 0.55 &&
+        (pastCenterTerrain || distXToTarget < 700) &&
+        (proj.vy > -1.5 || distXToTarget < 520)
+      ) {
         return {
-          trigger: rng() < params.abilityChance,
+          trigger: allowTrigger(),
           steerTarget: plan?.plannedSteerTarget ?? plan?.targetPos,
         };
       }
@@ -386,36 +429,40 @@ export function shouldAiTriggerMidFlightAbility(
     }
     case 'boulder':
     case 'mole': {
-      // Trigger Meteor Slam / Power Drill Dive when passing directly overhead of target house!
-      if (Math.abs(proj.x - targetX) < 90 && proj.y < GROUND_Y - 240 && proj.age > 0.6) {
-        return { trigger: rng() < params.abilityChance };
+      // Trigger Meteor Slam / Power Drill Dive right over plannedTriggerAtX!
+      if (Math.abs(proj.x - triggerX) < 90 && proj.y < GROUND_Y - 240 && proj.age > 0.6) {
+        return { trigger: allowTrigger() };
       }
       return { trigger: false };
     }
     case 'boomerang': {
-      // Once past the enemy front wall (distXToTarget < -180), whip back into the rear facade!
-      if (distXToTarget < -160 && proj.age > 0.85) {
-        return { trigger: rng() < params.abilityChance };
+      // Honor plannedTriggerAtX when set (past enemy house), or fallback once past target by 160px!
+      const pastWhipPoint =
+        plan?.plannedTriggerAtX !== undefined
+          ? (plan.plannedTriggerAtX - proj.x) * dir <= 20
+          : distXToTarget < -160;
+      if (pastWhipPoint && proj.age > 0.85) {
+        return { trigger: allowTrigger() };
       }
       return { trigger: false };
     }
     case 'magnet': {
-      // Deploy Magnet Vortex right over the enemy's upper floors!
-      if (Math.abs(proj.x - targetX) < 120 && proj.y < GROUND_Y - 120 && proj.age > 0.75) {
-        return { trigger: rng() < params.abilityChance };
+      // Deploy Magnet Vortex right over plannedTriggerAtX!
+      if (Math.abs(proj.x - triggerX) < 120 && proj.y < GROUND_Y - 120 && proj.age > 0.75) {
+        return { trigger: allowTrigger() };
       }
       return { trigger: false };
     }
     case 'donkey': {
-      // Drop Concrete Donkey right above target X!
-      if (Math.abs(proj.x - targetX) < 75 && proj.age > 0.55) {
-        return { trigger: rng() < params.abilityChance };
+      // Drop Concrete Donkey right above plannedTriggerAtX!
+      if (Math.abs(proj.x - triggerX) < 75 && proj.age > 0.55) {
+        return { trigger: allowTrigger() };
       }
       return { trigger: false };
     }
     case 'banana': {
       if ((distXToTarget < 260 && proj.age > 0.6) || proj.age > 1.05) {
-        return { trigger: rng() < params.abilityChance };
+        return { trigger: allowTrigger() };
       }
       return { trigger: false };
     }
