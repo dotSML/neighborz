@@ -30,6 +30,16 @@ export function computeZoomLabelScale(zoom: number, minScale = 0.72, maxScale = 
   return Math.max(minScale, Math.min(maxScale, 0.56 / Math.sqrt(safeZoom)));
 }
 
+interface AerialHazeGradCache {
+  viewportH: number;
+  biomeId: WorldBiomeId;
+  hazeGrad: CanvasGradient;
+  stormH: number;
+  stormGrad: CanvasGradient | null;
+}
+
+const aerialHazeGradCache = new WeakMap<CanvasRenderingContext2D, AerialHazeGradCache>();
+
 /**
  * Subtle screen-space aerial perspective haze separating background hills from foreground houses,
  * plus brooding storm overcast clouds when Sudden Death activates.
@@ -43,30 +53,45 @@ export function drawAerialHaze(
   nowSec: number
 ): void {
   ctx.save();
-  const hazeColor =
-    biomeId === 'twilight'
-      ? 'rgba(30, 27, 75, 0.16)'
-      : biomeId === 'sunset'
-        ? 'rgba(251, 146, 60, 0.12)'
-        : biomeId === 'snowy' || biomeId === 'alpine'
-          ? 'rgba(224, 242, 254, 0.16)'
-          : biomeId === 'sakura'
-            ? 'rgba(252, 231, 243, 0.14)'
-            : 'rgba(241, 245, 249, 0.11)';
-  const haze = ctx.createLinearGradient(0, viewportH * 0.48, 0, viewportH * 0.92);
-  haze.addColorStop(0, 'rgba(255, 255, 255, 0)');
-  haze.addColorStop(0.65, hazeColor);
-  haze.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = haze;
+  let cached = aerialHazeGradCache.get(ctx);
+  if (!cached || cached.viewportH !== viewportH || cached.biomeId !== biomeId) {
+    const hazeColor =
+      biomeId === 'twilight'
+        ? 'rgba(30, 27, 75, 0.16)'
+        : biomeId === 'sunset'
+          ? 'rgba(251, 146, 60, 0.12)'
+          : biomeId === 'snowy' || biomeId === 'alpine'
+            ? 'rgba(224, 242, 254, 0.16)'
+            : biomeId === 'sakura'
+              ? 'rgba(252, 231, 243, 0.14)'
+              : 'rgba(241, 245, 249, 0.11)';
+    const hazeGrad = ctx.createLinearGradient(0, viewportH * 0.48, 0, viewportH * 0.92);
+    hazeGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    hazeGrad.addColorStop(0.65, hazeColor);
+    hazeGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    cached = {
+      viewportH,
+      biomeId,
+      hazeGrad,
+      stormH: cached?.stormH === viewportH ? cached.stormH : -1,
+      stormGrad: cached?.stormH === viewportH ? cached.stormGrad : null,
+    };
+    aerialHazeGradCache.set(ctx, cached);
+  }
+  ctx.fillStyle = cached.hazeGrad;
   ctx.fillRect(0, viewportH * 0.48, viewportW, viewportH * 0.44);
 
   if (suddenDeathActive) {
-    // Dramatic brooding Sudden Death thunderhead veil at upper sky
-    const storm = ctx.createLinearGradient(0, 0, 0, viewportH * 0.42);
-    storm.addColorStop(0, 'rgba(15, 23, 42, 0.54)');
-    storm.addColorStop(0.55, 'rgba(30, 41, 59, 0.24)');
-    storm.addColorStop(1, 'rgba(30, 41, 59, 0)');
-    ctx.fillStyle = storm;
+    // Dramatic brooding Sudden Death thunderhead veil at upper sky (cached by viewportH!)
+    if (!cached.stormGrad || cached.stormH !== viewportH) {
+      const storm = ctx.createLinearGradient(0, 0, 0, viewportH * 0.42);
+      storm.addColorStop(0, 'rgba(15, 23, 42, 0.54)');
+      storm.addColorStop(0.55, 'rgba(30, 41, 59, 0.24)');
+      storm.addColorStop(1, 'rgba(30, 41, 59, 0)');
+      cached.stormGrad = storm;
+      cached.stormH = viewportH;
+    }
+    ctx.fillStyle = cached.stormGrad;
     ctx.fillRect(0, 0, viewportW, viewportH * 0.42);
 
     // Rolling dark anvil clouds across the top edge
@@ -265,14 +290,15 @@ export function drawShooterSpotlight(
   const radius = (52 + pulse * 12) * Math.max(0.85, bScale);
 
   ctx.save();
-  // Soft warm radial aura behind active shooter
-  const grad = ctx.createRadialGradient(nbr.x, nbr.y - 6, 8, nbr.x, nbr.y - 6, radius);
-  grad.addColorStop(0, `${col}48`);
-  grad.addColorStop(0.55, `${col}1f`);
-  grad.addColorStop(1, `${col}00`);
-  ctx.fillStyle = grad;
+  // Soft warm layered concentric aura behind active shooter (0 createRadialGradient allocs/frame!)
+  ctx.fillStyle = col;
+  ctx.globalAlpha = 0.14 + pulse * 0.04;
   ctx.beginPath();
   ctx.arc(nbr.x, nbr.y - 6, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 0.22 + pulse * 0.06;
+  ctx.beginPath();
+  ctx.arc(nbr.x, nbr.y - 6, radius * 0.62, 0, Math.PI * 2);
   ctx.fill();
 
   // Pulsing ground/floor beacon ring
@@ -509,6 +535,9 @@ export function computeLastShotGhostTrajectory(
   };
 }
 
+let cachedGhostKey = '';
+let cachedGhostVal: LastShotGhostTrajectory | null = null;
+
 /**
  * Faint dashed memory curve of the active team's previous shot trajectory (using its original launch wind!)
  * plus a subtle zoom-compensated `% · °` badge for tactile adjustment.
@@ -520,7 +549,16 @@ export function drawLastShotGhostArc(
   gravityMult: number,
   zoom = 0.45
 ): void {
-  const ghost = computeLastShotGhostTrajectory(lastShot, currentWind, gravityMult);
+  const launchWind = typeof lastShot.wind === 'number' && Number.isFinite(lastShot.wind) ? lastShot.wind : currentWind;
+  const gKey = `${Math.round(lastShot.origin.x)}:${Math.round(lastShot.origin.y)}:${Math.round(lastShot.pull.x * 2)}:${Math.round(lastShot.pull.y * 2)}:${lastShot.weapon}:${Math.round(launchWind * 10)}:${Math.round(gravityMult * 100)}`;
+  let ghost: LastShotGhostTrajectory;
+  if (cachedGhostVal && cachedGhostKey === gKey) {
+    ghost = cachedGhostVal;
+  } else {
+    ghost = computeLastShotGhostTrajectory(lastShot, currentWind, gravityMult);
+    cachedGhostKey = gKey;
+    cachedGhostVal = ghost;
+  }
   if (!ghost.valid || ghost.points.length < 2) return;
 
   ctx.save();
@@ -1077,14 +1115,28 @@ export function computeAimFirstHit(
   const gadgets = world.arenaGadgets ?? [];
   const portals: ArenaGadgetState[] = gadgets.filter((g) => g.kind === 'portal');
 
+  // Pre-filter explosive props & precompute scalar AABB reach ONCE before the 48-56 step loop!
+  const explosiveBlocks: BlockState[] = [];
+  const blockReaches = new Float32Array(blocks.length);
+  for (let b = 0; b < blocks.length; b++) {
+    const blk = blocks[b];
+    blockReaches[b] = (blk.w + blk.h) * 0.52 + 6;
+    if (isExplosivePropKind(blk.propKind)) {
+      explosiveBlocks.push(blk);
+    }
+  }
+
   const nearbyPropIds = new Set<string>();
   const nearbyExplosiveProps: BlockState[] = [];
 
   const scanNearbyExplosives = (pt: Vec2, scanRadius = 112) => {
-    for (let b = 0; b < blocks.length; b++) {
-      const blk = blocks[b];
-      if (!isExplosivePropKind(blk.propKind) || nearbyPropIds.has(blk.id)) continue;
-      if (Math.hypot(blk.x - pt.x, blk.y - pt.y) <= scanRadius) {
+    const rSq = scanRadius * scanRadius;
+    for (let b = 0; b < explosiveBlocks.length; b++) {
+      const blk = explosiveBlocks[b];
+      if (nearbyPropIds.has(blk.id)) continue;
+      const dx = blk.x - pt.x;
+      const dy = blk.y - pt.y;
+      if (dx * dx + dy * dy <= rSq) {
         nearbyPropIds.add(blk.id);
         nearbyExplosiveProps.push(blk);
       }
@@ -1094,6 +1146,10 @@ export function computeAimFirstHit(
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
     const prev = i === 0 ? origin : points[i - 1];
+    const segMinX = prev.x < pt.x ? prev.x : pt.x;
+    const segMaxX = prev.x > pt.x ? prev.x : pt.x;
+    const segMinY = prev.y < pt.y ? prev.y : pt.y;
+    const segMaxY = prev.y > pt.y ? prev.y : pt.y;
     let bestT = Infinity;
     let bestHit: AimFirstHit | null = null;
 
@@ -1119,6 +1175,16 @@ export function computeAimFirstHit(
     for (let s = 0; s < shields.length; s++) {
       const sh = shields[s];
       if (sh.team === team) continue;
+      const shHalfW = sh.width * 0.5 + 8;
+      const shHalfH = sh.height * 0.5 + 8;
+      if (
+        sh.x + shHalfW < segMinX ||
+        sh.x - shHalfW > segMaxX ||
+        sh.y + shHalfH < segMinY ||
+        sh.y - shHalfH > segMaxY
+      ) {
+        continue;
+      }
       const shHit = raycastSegmentAgainstOBB(prev, pt, { x: sh.x, y: sh.y }, sh.width, sh.height, 0, 8);
       if (shHit && shHit.t < bestT) {
         bestT = shHit.t;
@@ -1136,7 +1202,16 @@ export function computeAimFirstHit(
     // 3. Linked Warp Portal continuous circle sweep + exit arc preview!
     for (let p = 0; p < portals.length; p++) {
       const portal = portals[p];
-      const pHit = segmentCircleHitT(prev, pt, portal.x, portal.y, portal.radius + 8);
+      const pr = portal.radius + 8;
+      if (
+        portal.x + pr < segMinX ||
+        portal.x - pr > segMaxX ||
+        portal.y + pr < segMinY ||
+        portal.y - pr > segMaxY
+      ) {
+        continue;
+      }
+      const pHit = segmentCircleHitT(prev, pt, portal.x, portal.y, pr);
       if (pHit && pHit.t < bestT) {
         bestT = pHit.t;
         const exitPortal = portals.find((other) => other.id === portal.pairId);
@@ -1168,6 +1243,14 @@ export function computeAimFirstHit(
     for (let n = 0; n < neighbors.length; n++) {
       const nbr = neighbors[n];
       if (!nbr.alive || nbr.team === team) continue;
+      if (
+        nbr.x + 26 < segMinX ||
+        nbr.x - 26 > segMaxX ||
+        nbr.y + 26 < segMinY ||
+        nbr.y - 26 > segMaxY
+      ) {
+        continue;
+      }
       const nHit = segmentCircleHitT(prev, pt, nbr.x, nbr.y, 26);
       if (nHit && nHit.t < bestT) {
         bestT = nHit.t;
@@ -1175,11 +1258,22 @@ export function computeAimFirstHit(
       }
     }
 
-    // 5. Blocks swept OBB hit (skip own-house exit clearance during initial launch frames)
-    const distFromOrigin = Math.hypot(pt.x - origin.x, pt.y - origin.y);
+    // 5. Blocks swept OBB hit with scalar AABB broadphase reject (skips 98%+ of cos/sin raycasts!)
+    const ox = pt.x - origin.x;
+    const oy = pt.y - origin.y;
+    const inOwnLaunchZone = i < 6 || ox * ox + oy * oy < 15625;
     for (let b = 0; b < blocks.length; b++) {
       const blk = blocks[b];
-      if (!blk.isNeutral && !blk.isLandscape && blk.team === team && (i < 6 || distFromOrigin < 125)) {
+      if (inOwnLaunchZone && !blk.isNeutral && !blk.isLandscape && blk.team === team) {
+        continue;
+      }
+      const reach = blockReaches[b];
+      if (
+        blk.x + reach < segMinX ||
+        blk.x - reach > segMaxX ||
+        blk.y + reach < segMinY ||
+        blk.y - reach > segMaxY
+      ) {
         continue;
       }
       const bHit = raycastSegmentAgainstOBB(prev, pt, { x: blk.x, y: blk.y }, blk.w, blk.h, blk.angle, 5);
@@ -1278,42 +1372,48 @@ export function drawSteelReinforcedBlock(
   }
   ctx.stroke();
 
-  // Crisp metallic diagonal specular glint across armor surface
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(-hw + 1, -hh + 1, Math.max(2, blk.w - 2), Math.max(2, blk.h - 2), 2);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.28)';
-  ctx.beginPath();
-  ctx.moveTo(-hw + blk.w * 0.16, -hh);
-  ctx.lineTo(-hw + blk.w * 0.34, -hh);
-  ctx.lineTo(-hw + blk.w * 0.12, hh);
-  ctx.lineTo(-hw - blk.w * 0.06, hh);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
+  // Crisp metallic diagonal specular glint computed directly inside armor interior (ZERO ctx.clip() calls!)
+  if (blk.w > 12 && blk.h > 8) {
+    const xL = -hw + 2;
+    const xR = hw - 2;
+    const yT = -hh + 2;
+    const yB = hh - 2;
+    const x0Top = Math.max(xL, Math.min(xR, -hw + blk.w * 0.16));
+    const x1Top = Math.max(xL, Math.min(xR, -hw + blk.w * 0.34));
+    const x1Bot = Math.max(xL, Math.min(xR, -hw + blk.w * 0.14));
+    const x0Bot = Math.max(xL, Math.min(xR, -hw + blk.w * 0.02));
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.28)';
+    ctx.beginPath();
+    ctx.moveTo(x0Top, yT);
+    ctx.lineTo(x1Top, yT);
+    ctx.lineTo(x1Bot, yB);
+    ctx.lineTo(x0Bot, yB);
+    ctx.closePath();
+    ctx.fill();
+  }
 
-  // Bright industrial bolts along all 4 corners (and midpoints on long beams)
+  // Bright industrial bolts along all 4 corners (and midpoints on long beams) batched into ONE path!
   ctx.fillStyle = '#cbd5e1';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 1;
-  const boltPts: Array<[number, number]> = [
-    [-hw + 5, -hh + 5],
-    [hw - 5, -hh + 5],
-    [-hw + 5, hh - 5],
-    [hw - 5, hh - 5],
-  ];
+  ctx.beginPath();
+  const addBolt = (bx: number, by: number) => {
+    ctx.moveTo(bx + 2.2, by);
+    ctx.arc(bx, by, 2.2, 0, Math.PI * 2);
+  };
+  addBolt(-hw + 5, -hh + 5);
+  addBolt(hw - 5, -hh + 5);
+  addBolt(-hw + 5, hh - 5);
+  addBolt(hw - 5, hh - 5);
   if (blk.w >= 90) {
-    boltPts.push([0, -hh + 5], [0, hh - 5]);
+    addBolt(0, -hh + 5);
+    addBolt(0, hh - 5);
   } else if (blk.h >= 90) {
-    boltPts.push([-hw + 5, 0], [hw - 5, 0]);
+    addBolt(-hw + 5, 0);
+    addBolt(hw - 5, 0);
   }
-  for (let i = 0; i < boltPts.length; i++) {
-    ctx.beginPath();
-    ctx.arc(boltPts[i][0], boltPts[i][1], 2.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
+  ctx.fill();
+  ctx.stroke();
 }
 
 /**
@@ -1695,18 +1795,18 @@ export function drawNeighborStatusAuras(
   if (!nbr.alive) return;
   const bScale = nbr.bodyScale ?? 1;
 
-  // Fiery Overcharge halo
+  // Fiery Overcharge halo (concentric translucent circles — 0 createRadialGradient allocs/frame!)
   if (isOvercharged) {
     const pulse = 0.5 + 0.5 * Math.sin(nowSec * 12 + nbr.index);
     const r = (40 + pulse * 8) * Math.max(0.85, bScale);
     ctx.save();
-    const g = ctx.createRadialGradient(nbr.x, nbr.y - 4, 8, nbr.x, nbr.y - 4, r);
-    g.addColorStop(0, 'rgba(254, 240, 138, 0.45)');
-    g.addColorStop(0.55, 'rgba(249, 115, 22, 0.28)');
-    g.addColorStop(1, 'rgba(239, 68, 68, 0)');
-    ctx.fillStyle = g;
+    ctx.fillStyle = 'rgba(249, 115, 22, 0.22)';
     ctx.beginPath();
     ctx.arc(nbr.x, nbr.y - 4, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(254, 240, 138, 0.34)';
+    ctx.beginPath();
+    ctx.arc(nbr.x, nbr.y - 4, r * 0.58, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -1856,6 +1956,59 @@ export function drawComicSpeechBubbles(
   }
 }
 
+let cachedSightlineKey = '';
+let cachedSightlineVal: AimSightlineAnalysis | null = null;
+
+/**
+ * Quantized memoized wrapper around `computeAimFirstHit` so stationary aiming does 0 raycasts/frame!
+ */
+export function computeAimFirstHitCached(
+  origin: Vec2,
+  velocity: Vec2,
+  wind: number,
+  weapon: WeaponId,
+  gravityMult: number,
+  team: TeamId,
+  snap: WorldSnapshot
+): AimSightlineAnalysis {
+  const shields = snap.trampolineShields;
+  let shKey = '';
+  if (shields && shields.length > 0) {
+    for (let i = 0; i < shields.length; i++) {
+      const sh = shields[i];
+      if (sh.team !== team) {
+        shKey += `${sh.id}:${Math.round(sh.x)}:${Math.round(sh.y * 0.25)},`;
+      }
+    }
+  }
+  const gadgets = snap.arenaGadgets;
+  let portalKey = '';
+  if (gadgets && gadgets.length > 0) {
+    for (let i = 0; i < gadgets.length; i++) {
+      const g = gadgets[i];
+      if (g.kind === 'portal') {
+        portalKey += `${g.id}:${Math.round(g.x)}:${Math.round(g.y)}:${Math.round(g.radius)},`;
+      }
+    }
+  }
+  const neighbors = snap.neighbors;
+  let enemyKey = '';
+  for (let i = 0; i < neighbors.length; i++) {
+    const n = neighbors[i];
+    if (n.alive && n.team !== team) {
+      enemyKey += `${n.id}:${Math.round(n.x * 0.5)}:${Math.round(n.y * 0.5)},`;
+    }
+  }
+  const key = `${Math.round(origin.x)}:${Math.round(origin.y)}:${Math.round(velocity.x * 4)}:${Math.round(velocity.y * 4)}:${Math.round(wind * 10)}:${weapon}:${Math.round(gravityMult * 100)}:${team}:${snap.structureVersion ?? 0}:${snap.blocks.length}:${portalKey}|${enemyKey}|${shKey}`;
+  if (cachedSightlineVal && cachedSightlineKey === key) {
+    return cachedSightlineVal;
+  }
+  const res = computeAimFirstHit(origin, velocity, wind, weapon, gravityMult, team, snap);
+  cachedSightlineKey = key;
+  cachedSightlineVal = res;
+  return res;
+}
+
 /**
  * Collision-aware weapon-smart sightline:
  * - Faint 18-step calm-wind reference stub when `|wind| >= 2.0`
@@ -1872,7 +2025,7 @@ export function drawWeaponSmartSightline(
   snap: WorldSnapshot,
   nowSec: number
 ): void {
-  const analysis = computeAimFirstHit(
+  const analysis = computeAimFirstHitCached(
     aim.origin,
     velocity,
     wind,

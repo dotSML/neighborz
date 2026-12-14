@@ -240,6 +240,7 @@ interface BlockEntity {
   loadBearing?: boolean;
   criticalWeak?: boolean;
   chandelierDropped?: boolean;
+  glassFacadeAnchor?: boolean;
   body: Matter.Body;
 }
 
@@ -439,6 +440,10 @@ export class NeighborhoodSimulation {
   private impactClackEventsThisStep = 0;
   private structureVersion = 1;
   private loadBearingCacheVersion = -1;
+  private lastMotionVersionTick = -100;
+  private lastLoadBearingTick = -100;
+  private teamWakeUntilTick: Record<TeamId, number> = { left: 0, right: 0 };
+  private blockIterBuf: BlockEntity[] = [];
 
   private tick = 0;
   private simTime = 0;
@@ -533,6 +538,7 @@ export class NeighborhoodSimulation {
       gravity: { x: 0, y: GRAVITY_Y, scale: 0.001 },
       positionIterations: 18,
       velocityIterations: 10,
+      enableSleeping: false,
     });
     this.world = this.engine.world;
     this.ammo = this.createInitialAmmo();
@@ -554,6 +560,7 @@ export class NeighborhoodSimulation {
     Matter.World.clear(this.world, false);
     Matter.Engine.clear(this.engine);
     this.blocks.clear();
+    this.blockIterBuf.length = 0;
     this.debris = [];
     this.joints = [];
     this.neighbors.clear();
@@ -678,7 +685,9 @@ export class NeighborhoodSimulation {
 
     Matter.World.clear(this.world, false);
     Matter.Engine.clear(this.engine);
+    this.engine.enableSleeping = false;
     this.blocks.clear();
+    this.blockIterBuf.length = 0;
     this.debris = [];
     this.joints = [];
     this.chandelierHooks.clear();
@@ -722,6 +731,9 @@ export class NeighborhoodSimulation {
     this.pendingEvents = [];
     this.structureVersion = 1;
     this.loadBearingCacheVersion = -1;
+    this.lastMotionVersionTick = -100;
+    this.lastLoadBearingTick = -100;
+    this.teamWakeUntilTick = { left: 0, right: 0 };
 
     this.tick = 0;
     this.simTime = 0;
@@ -1177,6 +1189,7 @@ export class NeighborhoodSimulation {
     for (const bp of blocks) {
       let material = bp.material;
       let propKind = bp.propKind;
+      let glassFacadeAnchor = false;
       // Mutator: Glass Facades swaps street-facing outer non-steel wood/brick wall columns into glass!
       if (
         this.mutators.has('glass_facades') &&
@@ -1187,6 +1200,7 @@ export class NeighborhoodSimulation {
         (team === 'left' ? bp.x > 60 : bp.x < -60)
       ) {
         material = 'glass';
+        glassFacadeAnchor = true;
       }
       // Mutator: Explosive Rooms converts passive bookshelves/plants into TNT or Gas Grills!
       if (
@@ -1205,7 +1219,7 @@ export class NeighborhoodSimulation {
         !isStaticPlatform &&
         bp.y + bp.h * 0.5 >= -14 &&
         propKind === undefined &&
-        isStructuralMaterial(material);
+        (isStructuralMaterial(material) || glassFacadeAnchor);
       const body = isRollingBoulder
         ? Matter.Bodies.circle(houseX + bp.x, GROUND_Y + bp.y, bp.w * 0.5, {
             density: 0.0036,
@@ -1254,13 +1268,14 @@ export class NeighborhoodSimulation {
         boulderPreVy: isRollingBoulder ? 0 : undefined,
         boulderPreOmega: isRollingBoulder ? 0 : undefined,
         boulderCrushCooldown: isRollingBoulder ? 0 : undefined,
+        glassFacadeAnchor: glassFacadeAnchor || undefined,
         body,
       };
       this.blocks.set(id, entity);
       this.bodyLookup.set(body.id, { kind: 'block', id });
       if (isStaticPlatform) {
         spawnedStaticPlatforms.push(entity);
-      } else if (isStructuralMaterial(material)) {
+      } else if (isStructuralMaterial(material) || glassFacadeAnchor) {
         spawnedStructural.push(entity);
       }
     }
@@ -1326,7 +1341,8 @@ export class NeighborhoodSimulation {
         }
       }
       if (anchorSurfaceY !== null) {
-        const isMasonry = blk.material === 'brick' || blk.material === 'steel';
+        const isGlassFrame = Boolean(blk.glassFacadeAnchor);
+        const isMasonry = !isGlassFrame && (blk.material === 'brick' || blk.material === 'steel');
         const anchorWorldX = blk.body.position.x;
         const anchorWorldY = anchorSurfaceY;
         this.joints.push({
@@ -1336,10 +1352,10 @@ export class NeighborhoodSimulation {
           localA: this.worldToBodyLocal(blk.body, anchorWorldX, anchorWorldY),
           localB: { x: anchorWorldX, y: anchorWorldY },
           restAngleDiff: this.normalizeAngle(-blk.body.angle),
-          maxStretch: blk.material === 'steel' ? 16.0 : isMasonry ? 13.0 : 10.5,
-          maxAngle: isMasonry ? 0.36 : 0.42,
-          stiffness: blk.material === 'steel' ? 0.0013 : isMasonry ? 0.0011 : 0.00088,
-          angularStiffness: blk.material === 'steel' ? 0.08 : isMasonry ? 0.068 : 0.054,
+          maxStretch: isGlassFrame ? 6.5 : blk.material === 'steel' ? 16.0 : isMasonry ? 13.0 : 10.5,
+          maxAngle: isGlassFrame ? 0.28 : isMasonry ? 0.36 : 0.42,
+          stiffness: isGlassFrame ? 0.00058 : blk.material === 'steel' ? 0.0013 : isMasonry ? 0.0011 : 0.00088,
+          angularStiffness: isGlassFrame ? 0.038 : blk.material === 'steel' ? 0.08 : isMasonry ? 0.068 : 0.054,
         });
       }
     }
@@ -1363,9 +1379,10 @@ export class NeighborhoodSimulation {
         if (gap <= 3.5) {
           const seamX = (ptA2.x + ptB.x) * 0.5;
           const seamY = (ptA2.y + ptB.y) * 0.5;
-          const isSteel = a.material === 'steel' || b.material === 'steel';
-          const isMasonry = a.material === 'brick' || b.material === 'brick' || isSteel;
-          const isRoof = a.material === 'roof' || b.material === 'roof';
+          const isGlassFrame = Boolean(a.glassFacadeAnchor || b.glassFacadeAnchor);
+          const isSteel = !isGlassFrame && (a.material === 'steel' || b.material === 'steel');
+          const isMasonry = !isGlassFrame && (a.material === 'brick' || b.material === 'brick' || isSteel);
+          const isRoof = !isGlassFrame && (a.material === 'roof' || b.material === 'roof');
           const isButtSlab = isHorizontalButtSlabSeam(
             { x: a.body.position.x, y: a.body.position.y, w: a.w, h: a.h },
             { x: b.body.position.x, y: b.body.position.y, w: b.w, h: b.h }
@@ -1377,10 +1394,10 @@ export class NeighborhoodSimulation {
             localA: this.worldToBodyLocal(a.body, seamX, seamY),
             localB: this.worldToBodyLocal(b.body, seamX, seamY),
             restAngleDiff: this.normalizeAngle(b.body.angle - a.body.angle),
-            maxStretch: isSteel ? 12.5 : isMasonry ? 9.6 : isRoof ? 8.0 : 7.2,
-            maxAngle: isMasonry ? 0.3 : isRoof ? 0.35 : 0.38,
-            stiffness: isSteel ? 0.00086 : isMasonry ? 0.00068 : 0.00052,
-            angularStiffness: isSteel ? 0.062 : isMasonry ? 0.048 : 0.036,
+            maxStretch: isGlassFrame ? 6.0 : isSteel ? 12.5 : isMasonry ? 9.6 : isRoof ? 8.0 : 7.2,
+            maxAngle: isGlassFrame ? 0.28 : isMasonry ? 0.3 : isRoof ? 0.35 : 0.38,
+            stiffness: isGlassFrame ? 0.00048 : isSteel ? 0.00086 : isMasonry ? 0.00068 : 0.00052,
+            angularStiffness: isGlassFrame ? 0.032 : isSteel ? 0.062 : isMasonry ? 0.048 : 0.036,
             isButtSlab,
           });
         }
@@ -1447,23 +1464,178 @@ export class NeighborhoodSimulation {
     });
   }
 
+  private wakeBody(body: Matter.Body): void {
+    if (body.isStatic) return;
+    (body as Matter.Body & { sleepCounter?: number }).sleepCounter = 0;
+    if (body.isSleeping) {
+      Matter.Sleeping.set(body, false);
+    }
+  }
+
+  private wakeTeamBlocks(team: TeamId, durationTicks = 240): void {
+    this.teamWakeUntilTick[team] = Math.max(this.teamWakeUntilTick[team], this.tick + durationTicks);
+    if (!this.engine.enableSleeping) return;
+    for (const blk of this.blocks.values()) {
+      if (blk.team === team && !blk.isStatic) {
+        this.wakeBody(blk.body);
+      }
+    }
+    for (const nbr of this.neighbors.values()) {
+      if (nbr.team === team && nbr.alive) {
+        this.wakeBody(nbr.body);
+      }
+    }
+    for (let i = 0; i < this.debris.length; i++) {
+      const deb = this.debris[i];
+      if (deb.team === team) {
+        this.wakeBody(deb.body);
+      }
+    }
+  }
+
+  private wakeBodiesInRadius(origin: Vec2, radius: number, includeColumnAbove = true): void {
+    for (const blk of this.blocks.values()) {
+      if (blk.isStatic) continue;
+      const dx = Math.abs(blk.body.position.x - origin.x);
+      const halfSpan = radius + (blk.w + blk.h) * 0.5;
+      if (dx > halfSpan) continue;
+      const dy = blk.body.position.y - origin.y;
+      if ((includeColumnAbove && dy <= halfSpan) || Math.abs(dy) <= halfSpan) {
+        this.wakeBody(blk.body);
+      }
+    }
+    if (!this.engine.enableSleeping) return;
+    for (const nbr of this.neighbors.values()) {
+      if (!nbr.alive) continue;
+      const dx = Math.abs(nbr.body.position.x - origin.x);
+      if (dx > radius + 48) continue;
+      const dy = nbr.body.position.y - origin.y;
+      if ((includeColumnAbove && dy <= radius + 48) || Math.abs(dy) <= radius + 48) {
+        this.wakeBody(nbr.body);
+      }
+    }
+    for (let i = 0; i < this.debris.length; i++) {
+      const deb = this.debris[i];
+      if (
+        Math.abs(deb.body.position.x - origin.x) <= radius + 40 &&
+        Math.abs(deb.body.position.y - origin.y) <= radius + 40
+      ) {
+        this.wakeBody(deb.body);
+      }
+    }
+  }
+
+  private wakeAllDynamic(durationTicks = 240): void {
+    this.teamWakeUntilTick.left = Math.max(this.teamWakeUntilTick.left, this.tick + durationTicks);
+    this.teamWakeUntilTick.right = Math.max(this.teamWakeUntilTick.right, this.tick + durationTicks);
+    if (!this.engine.enableSleeping) return;
+    for (const blk of this.blocks.values()) {
+      if (!blk.isStatic) {
+        this.wakeBody(blk.body);
+      }
+    }
+    for (const nbr of this.neighbors.values()) {
+      if (nbr.alive) {
+        this.wakeBody(nbr.body);
+      }
+    }
+    for (let i = 0; i < this.debris.length; i++) {
+      this.wakeBody(this.debris[i].body);
+    }
+  }
+
+  private calibrateRestingEquilibrium(dampMicroMotion: boolean): void {
+    for (const jnt of this.joints) {
+      const a = this.blocks.get(jnt.blockAId);
+      if (!a) continue;
+      if (jnt.blockBId === '__ground__') {
+        const wa = this.bodyLocalToWorld(a.body, jnt.localA);
+        jnt.localB = { x: wa.x, y: wa.y };
+        jnt.restAngleDiff = this.normalizeAngle(-a.body.angle);
+        continue;
+      }
+      const b = this.blocks.get(jnt.blockBId);
+      if (!b) continue;
+      const wa = this.bodyLocalToWorld(a.body, jnt.localA);
+      const wb = this.bodyLocalToWorld(b.body, jnt.localB);
+      const mx = (wa.x + wb.x) * 0.5;
+      const my = (wa.y + wb.y) * 0.5;
+      jnt.localA = this.worldToBodyLocal(a.body, mx, my);
+      jnt.localB = this.worldToBodyLocal(b.body, mx, my);
+      jnt.restAngleDiff = this.normalizeAngle(b.body.angle - a.body.angle);
+    }
+    for (const blk of this.blocks.values()) {
+      blk.restX = blk.body.position.x;
+      blk.restY = blk.body.position.y;
+      blk.stress = 0;
+      blk.fatigue = 0;
+      if (blk.propKind === 'rolling_boulder' && !blk.boulderActive) {
+        blk.boulderRestX = blk.body.position.x;
+        blk.boulderRestY = blk.body.position.y;
+        Matter.Body.setVelocity(blk.body, { x: 0, y: 0 });
+        Matter.Body.setAngularVelocity(blk.body, 0);
+      } else if (dampMicroMotion && !blk.isStatic) {
+        const v = blk.body.velocity;
+        if (Math.hypot(v.x, v.y) < 1.2) {
+          Matter.Body.setVelocity(blk.body, { x: v.x * 0.15, y: v.y * 0.15 });
+          Matter.Body.setAngularVelocity(blk.body, blk.body.angularVelocity * 0.15);
+        }
+      }
+    }
+    if (this.chandelierHooks.size > 0) {
+      for (const [chId, hook] of this.chandelierHooks.entries()) {
+        const ch = this.blocks.get(chId);
+        const ceil = this.blocks.get(hook.ceilingBlockId);
+        if (!ch || !ceil) continue;
+        hook.localOffset = this.worldToBodyLocal(ceil.body, ch.body.position.x, ch.body.position.y);
+        hook.restRelAngle = this.normalizeAngle(ch.body.angle - ceil.body.angle);
+      }
+    }
+    if (dampMicroMotion) {
+      for (const nbr of this.neighbors.values()) {
+        if (!nbr.alive) continue;
+        const v = nbr.body.velocity;
+        if (Math.hypot(v.x, v.y) < 1.2) {
+          Matter.Body.setVelocity(nbr.body, { x: v.x * 0.15, y: v.y * 0.15 });
+        }
+      }
+    }
+  }
+
   private refreshLoadBearingClassification(): void {
     if (this.loadBearingCacheVersion === this.structureVersion) return;
     this.loadBearingCacheVersion = this.structureVersion;
-    const input = Array.from(this.blocks.values()).map((b) => ({
-      id: b.id,
-      team: b.team,
-      x: b.body.position.x,
-      y: b.body.position.y,
-      w: b.w,
-      h: b.h,
-      material: b.material,
-      propKind: b.propKind,
-      hp: b.hp,
-      maxHp: b.maxHp,
-      isStatic: b.isStatic,
-      isLandscape: b.isLandscape,
-    }));
+    this.lastLoadBearingTick = this.tick;
+    const input: Array<{
+      id: string;
+      team: TeamId;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      material: BlockMaterial;
+      propKind?: PropKind;
+      hp: number;
+      maxHp: number;
+      isStatic?: boolean;
+      isLandscape?: boolean;
+    }> = [];
+    for (const b of this.blocks.values()) {
+      input.push({
+        id: b.id,
+        team: b.team,
+        x: b.body.position.x,
+        y: b.body.position.y,
+        w: b.w,
+        h: b.h,
+        material: b.material,
+        propKind: b.propKind,
+        hp: b.hp,
+        maxHp: b.maxHp,
+        isStatic: b.isStatic,
+        isLandscape: b.isLandscape,
+      });
+    }
     const classified = classifyLoadBearingBlocks(input);
     for (const blk of this.blocks.values()) {
       const status = classified.get(blk.id);
@@ -1481,6 +1653,7 @@ export class NeighborhoodSimulation {
       ch.body.collisionFilter.mask = CAT_ALL;
       if (ch.body.isStatic) {
         Matter.Body.setStatic(ch.body, false);
+        this.wakeBody(ch.body);
         Matter.Body.setVelocity(ch.body, { x: 0, y: 1.5 });
       }
       ch.chandelierDropped = true;
@@ -1846,6 +2019,8 @@ export class NeighborhoodSimulation {
   private awakenRollingBoulder(blk: BlockEntity): void {
     if (blk.boulderActive) return;
     blk.boulderActive = true;
+    this.wakeBody(blk.body);
+    this.wakeBodiesInRadius(blk.body.position, 140, false);
     Matter.Body.setDensity(blk.body, 0.0145);
     blk.body.friction = 0.22;
     blk.body.frictionStatic = 0.25;
@@ -2015,6 +2190,12 @@ export class NeighborhoodSimulation {
     const hitBlk = other.kind === 'block' ? this.blocks.get(other.id) : undefined;
     const isNeutralBlock = Boolean(hitBlk && (hitBlk.isLandscape || hitBlk.isNeutral));
     const hitAliveNbr = other.kind === 'neighbor' ? this.neighbors.get(other.id) : undefined;
+    if (hitBlk && !hitBlk.isStatic) {
+      this.wakeBody(hitBlk.body);
+      this.wakeBodiesInRadius(contactPt, 140, true);
+    } else if (hitAliveNbr && hitAliveNbr.alive) {
+      this.wakeBody(hitAliveNbr.body);
+    }
     const isOpponentTarget =
       (other.kind === 'block' && hitBlk !== undefined && !isNeutralBlock && hitBlk.team !== proj.team) ||
       (other.kind === 'neighbor' && hitAliveNbr !== undefined && hitAliveNbr.alive && hitAliveNbr.team !== proj.team);
@@ -2048,6 +2229,8 @@ export class NeighborhoodSimulation {
         }
       } else if (this.landscapeFeature === 'giant_redwood' && !this.redwoodFelled && !hitBlk.isStatic) {
         this.redwoodFelled = true;
+        this.wakeBody(hitBlk.body);
+        this.wakeBodiesInRadius(hitBlk.body.position, 260, true);
         const timber = computeRedwoodTimberImpulse(hitBlk.body.position.x, proj.body.position.x);
         Matter.Body.setVelocity(hitBlk.body, { x: timber.vx, y: timber.vy });
         Matter.Body.setAngularVelocity(hitBlk.body, timber.angularVelocity);
@@ -2724,6 +2907,7 @@ export class NeighborhoodSimulation {
 
     // Stun any rival Moving Trampoline Shield within magnetic disruption reach for 1 turn!
     const vPos = proj.body.position;
+    this.wakeBodiesInRadius(vPos, MAGNET_VORTEX_RADIUS + 90, true);
     for (const sh of this.trampolineShields) {
       if (sh.team === proj.team) continue;
       if (Math.hypot(sh.x - vPos.x, sh.y - vPos.y) <= MAGNET_VORTEX_RADIUS + 140) {
@@ -2879,6 +3063,7 @@ export class NeighborhoodSimulation {
 
     // 3. Bouncy Couch: 75% fall cushion + comedic upward trampoline rebound!
     if (landedOnCouch && (relSpeed >= 3.2 || nbr.preStepVy >= 3.2)) {
+      this.wakeBody(nbr.body);
       const nVel = Matter.Body.getVelocity(nbr.body);
       Matter.Body.setVelocity(nbr.body, {
         x: nVel.x * 0.85,
@@ -3157,6 +3342,7 @@ export class NeighborhoodSimulation {
     if (isTnt && !this.config.ambientPreview) {
       blk.hp = 1;
       blk.tntFuse = 0.085 + this.matchRng() * 0.055;
+      this.wakeBody(blk.body);
       Matter.Body.setVelocity(blk.body, {
         x: blkVel.x + (this.matchRng() - 0.5) * 1.4,
         y: Math.min(blkVel.y, -2.4),
@@ -3175,6 +3361,7 @@ export class NeighborhoodSimulation {
     if (isGrill && !this.config.ambientPreview) {
       blk.hp = 1;
       blk.grillFuse = GAS_GRILL_BLAST.fuseMin + this.matchRng() * GAS_GRILL_BLAST.fuseJitter;
+      this.wakeBody(blk.body);
       Matter.Body.setVelocity(blk.body, {
         x: blkVel.x + (this.matchRng() - 0.5) * 1.2,
         y: Math.min(blkVel.y, -2.0),
@@ -3194,6 +3381,7 @@ export class NeighborhoodSimulation {
     if (isBoiler && !this.config.ambientPreview) {
       blk.hp = 1;
       blk.boilerFuse = 0.18;
+      this.wakeBody(blk.body);
       Matter.Body.setVelocity(blk.body, {
         x: blkVel.x * 0.3,
         y: -1.8,
@@ -3521,6 +3709,7 @@ export class NeighborhoodSimulation {
 
   private triggerBellGong(origin: Vec2): void {
     const gongRadius = 205;
+    this.wakeBodiesInRadius(origin, gongRadius + 60, true);
     this.pushEvent({
       type: 'bell_gong',
       x: origin.x,
@@ -3709,6 +3898,7 @@ export class NeighborhoodSimulation {
       nbr.alive = false;
       nbr.koTimer = 1.25;
       nbr.body.collisionFilter.mask = CAT_GROUND;
+      this.wakeBody(nbr.body);
       Matter.Body.setInertia(nbr.body, 900);
       Matter.Body.setAngle(nbr.body, nbr.tiltAngle);
       const spinDir = nbr.team === 'left' ? -1 : 1;
@@ -3816,6 +4006,7 @@ export class NeighborhoodSimulation {
         if (winner) {
           this.finishMatch(winner);
         } else if (nbr.id === this.activeNeighborId) {
+          this.refreshLoadBearingClassification();
           this.selectNextActiveNeighbor(this.activeTeam);
           if (this.phase === 'ai_thinking') {
             this.prepareAiTurn();
@@ -3856,6 +4047,7 @@ export class NeighborhoodSimulation {
       friction: 0.15,
       frictionAir: 0.001,
       inertia: Infinity,
+      sleepThreshold: Infinity,
       collisionFilter: { category: CAT_PROJECTILE, mask: CAT_ALL & ~CAT_DEBRIS },
       label: id,
     });
@@ -4003,6 +4195,7 @@ export class NeighborhoodSimulation {
     opts?: { afterburner?: boolean; backstab?: boolean }
   ): void {
     const intensity = Math.min(1.65, radius / 118);
+    this.wakeBodiesInRadius(origin, radius * 1.65, true);
 
     this.pushEvent({
       type: 'explosion',
@@ -4108,6 +4301,7 @@ export class NeighborhoodSimulation {
       if (dist >= effectiveRadius) {
         // Outer air-overpressure nudge rattles distant windows & furniture slightly!
         if (dist < wave.maxRadius && (blk.material === 'glass' || blk.material === 'prop')) {
+          this.wakeBody(blk.body);
           const gust = (1 - dist / wave.maxRadius) * wave.maxForce * 0.1;
           const dNorm = Math.max(1, dist);
           Matter.Body.applyForce(blk.body, contactPt, {
@@ -4148,6 +4342,7 @@ export class NeighborhoodSimulation {
           x: blk.body.position.x * (1 - leverWeight) + contactPt.x * leverWeight,
           y: blk.body.position.y * (1 - leverWeight) + contactPt.y * leverWeight,
         };
+        this.wakeBody(blk.body);
         Matter.Body.applyForce(blk.body, leverPt, {
           x: nx * scaledForce,
           y: (ny - liftBias) * scaledForce,
@@ -4185,6 +4380,7 @@ export class NeighborhoodSimulation {
       const dist = Math.hypot(dx, dy);
       if (dist <= outerR && dist < radius * 1.45 && dist > 0.01) {
         wave.hitDebris.add(deb.id);
+        this.wakeBody(deb.body);
         const falloff = 1 - dist / (radius * 1.45);
         const f = wave.maxForce * 0.26 * falloff;
         Matter.Body.applyForce(deb.body, deb.body.position, {
@@ -4222,6 +4418,7 @@ export class NeighborhoodSimulation {
       if (damage > 0) {
         const nx = dist > 0.01 ? dx / dist : 0;
         const ny = dist > 0.01 ? dy / dist : -1;
+        this.wakeBody(nbr.body);
         Matter.Body.applyForce(nbr.body, nbr.body.position, {
           x: nx * forceMagnitude,
           y: (ny - 0.44) * forceMagnitude,
@@ -4357,11 +4554,19 @@ export class NeighborhoodSimulation {
   private removeBlock(id: string): void {
     const blk = this.blocks.get(id);
     if (!blk) return;
+    const pos = { x: blk.body.position.x, y: blk.body.position.y };
+    const isShared = Boolean(blk.isNeutral || blk.isLandscape);
+    const blkTeam = blk.team;
     Matter.Composite.remove(this.world, blk.body);
     this.bodyLookup.delete(blk.body.id);
     this.blocks.delete(id);
     this.prevPos.delete(id);
     this.structureVersion += 1;
+    if (isShared) {
+      this.wakeBodiesInRadius(pos, Math.max(blk.w, blk.h) + 120, true);
+    } else {
+      this.wakeTeamBlocks(blkTeam);
+    }
   }
 
   private removeProjectile(id: string): void {
@@ -4594,6 +4799,7 @@ export class NeighborhoodSimulation {
 
     const fromX = nbr.body.position.x;
     const fromY = nbr.body.position.y;
+    this.wakeBody(nbr.body);
     Matter.Body.setPosition(nbr.body, { x: chosen.x, y: chosen.y });
     Matter.Body.setVelocity(nbr.body, { x: 0, y: 0 });
     nbr.preStepVx = 0;
@@ -4858,6 +5064,7 @@ export class NeighborhoodSimulation {
         }
       }
       this.structureVersion += 1;
+      this.wakeTeamBlocks(team);
 
       this.pushEvent({
         type: 'duct_tape_repair',
@@ -5020,6 +5227,9 @@ export class NeighborhoodSimulation {
     this.aimPreview = null;
     this.phase = 'flying';
     this.settleTimer = 0;
+    // Gently pre-wake the rival house while the projectile is in flight so its Matter.js contact pairs
+    // re-warm smoothly under gravity before impact (zero cold-wake jolt while shooter's own house stays asleep!).
+    this.wakeTeamBlocks(team === 'left' ? 'right' : 'left', 420);
 
     if (shooter && shooter.alive) {
       const isWmd = chosenWeapon === 'banana' || chosenWeapon === 'holy' || chosenWeapon === 'donkey';
@@ -5088,6 +5298,7 @@ export class NeighborhoodSimulation {
       friction: spec.friction,
       frictionAir: 0.003,
       angle: initialAngle,
+      sleepThreshold: Infinity,
       collisionFilter: { category: CAT_PROJECTILE, mask: initialMask },
       label: id,
     });
@@ -5411,6 +5622,7 @@ export class NeighborhoodSimulation {
         text: 'FOUNDATION QUAKE!',
         color: meta.color,
       });
+      this.wakeTeamBlocks(enemyTeam);
       for (const blk of Array.from(this.blocks.values())) {
         if (blk.team !== enemyTeam || blk.isStatic || blk.isLandscape || blk.isNeutral) continue;
         if (blk.propKind === 'rolling_boulder' && !blk.boulderActive) {
@@ -5828,6 +6040,7 @@ export class NeighborhoodSimulation {
   }
 
   private prepareAiTurn(): void {
+    this.refreshLoadBearingClassification();
     this.aiThinkTimer = 1.05;
 
     const shooterOrigin = this.getActiveShooterOrigin();
@@ -5884,38 +6097,18 @@ export class NeighborhoodSimulation {
 
     if (this.settleGrace > 0) {
       this.settleGrace = Math.max(0, this.settleGrace - FIXED_DT);
-      // Re-calibrate mortar/nail seam anchors, rest angles, and dormant boulder rest positions right after equilibrium
-      if (this.tick === 36) {
-        for (const jnt of this.joints) {
-          const a = this.blocks.get(jnt.blockAId);
-          if (!a) continue;
-          if (jnt.blockBId === '__ground__') {
-            const wa = this.bodyLocalToWorld(a.body, jnt.localA);
-            jnt.localB = { x: wa.x, y: wa.y };
-            jnt.restAngleDiff = this.normalizeAngle(-a.body.angle);
-            continue;
-          }
-          const b = this.blocks.get(jnt.blockBId);
-          if (!b) continue;
-          const wa = this.bodyLocalToWorld(a.body, jnt.localA);
-          const wb = this.bodyLocalToWorld(b.body, jnt.localB);
-          const mx = (wa.x + wb.x) * 0.5;
-          const my = (wa.y + wb.y) * 0.5;
-          jnt.localA = this.worldToBodyLocal(a.body, mx, my);
-          jnt.localB = this.worldToBodyLocal(b.body, mx, my);
-          jnt.restAngleDiff = this.normalizeAngle(b.body.angle - a.body.angle);
-        }
-        for (const blk of this.blocks.values()) {
-          blk.restX = blk.body.position.x;
-          blk.restY = blk.body.position.y;
-          if (blk.propKind === 'rolling_boulder' && !blk.boulderActive) {
-            blk.boulderRestX = blk.body.position.x;
-            blk.boulderRestY = blk.body.position.y;
-            Matter.Body.setVelocity(blk.body, { x: 0, y: 0 });
-            Matter.Body.setAngularVelocity(blk.body, 0);
-          }
-        }
+      // Calibrate mortar/nail seam anchors, rest angles, chandelier mounts, and dormant boulder rest positions:
+      // once lightly at tick 42, and definitively at tick 108 right before live play begins!
+      if (this.tick === 42) {
+        this.calibrateRestingEquilibrium(false);
+      } else if (this.tick === 108) {
+        this.calibrateRestingEquilibrium(true);
       }
+      if (this.settleGrace <= 0 && !this.engine.enableSleeping) {
+        this.engine.enableSleeping = true;
+      }
+    } else if (!this.engine.enableSleeping) {
+      this.engine.enableSleeping = true;
     }
 
     if (this.bannerTimer > 0) {
@@ -5932,6 +6125,9 @@ export class NeighborhoodSimulation {
     for (const nbr of this.neighbors.values()) {
       nbr.preStepVx = nbr.body.velocity.x;
       nbr.preStepVy = nbr.body.velocity.y;
+      if (this.engine.enableSleeping && nbr.alive && this.tick <= this.teamWakeUntilTick[nbr.team]) {
+        this.wakeBody(nbr.body);
+      }
       if (nbr.hitFlash > 0) {
         nbr.hitFlash = Math.max(0, nbr.hitFlash - FIXED_DT * 5);
       }
@@ -5981,8 +6177,14 @@ export class NeighborhoodSimulation {
 
     // Decay block stress/flash, tick sizzling TNT/gas-grill/boiler fuses, monitor rolling boulders & cull OOB blocks
     let activeFuses = 0;
-    const boilerTopCeiling = Math.min(-120, this.getMinStructureTopY() - 120);
-    for (const blk of Array.from(this.blocks.values())) {
+    let boilerTopCeiling: number | null = null;
+    this.blockIterBuf.length = 0;
+    for (const b of this.blocks.values()) {
+      this.blockIterBuf.push(b);
+    }
+    for (let bi = 0; bi < this.blockIterBuf.length; bi++) {
+      const blk = this.blockIterBuf[bi];
+      if (!this.blocks.has(blk.id)) continue;
       if (blk.hitFlash > 0) {
         blk.hitFlash = Math.max(0, blk.hitFlash - FIXED_DT);
       }
@@ -6033,7 +6235,7 @@ export class NeighborhoodSimulation {
           blk.boulderCrushCooldown = Math.max(0, (blk.boulderCrushCooldown ?? 0) - FIXED_DT);
         }
         if (!blk.boulderActive) {
-          if (this.settleGrace <= 0 && !this.config.ambientPreview) {
+          if (this.settleGrace <= 0 && !this.config.ambientPreview && !blk.body.isSleeping) {
             const restX = blk.boulderRestX ?? blk.body.position.x;
             const restY = blk.boulderRestY ?? blk.body.position.y;
             const dyDrop = blk.body.position.y - restY;
@@ -6045,7 +6247,7 @@ export class NeighborhoodSimulation {
             }
           }
           // Damp tiny polygon-circle contact creep while peacefully perched on an intact ledge
-          if (!blk.boulderActive) {
+          if (!blk.boulderActive && !blk.body.isSleeping) {
             const spd = Math.hypot(blk.body.velocity.x, blk.body.velocity.y);
             if (spd < 0.85) {
               Matter.Body.setVelocity(blk.body, {
@@ -6067,6 +6269,15 @@ export class NeighborhoodSimulation {
       }
 
       if (blk.isStatic) continue;
+      if (
+        this.engine.enableSleeping &&
+        ((!blk.isNeutral && !blk.isLandscape && this.tick <= this.teamWakeUntilTick[blk.team]) ||
+          blk.stress > 0.22 ||
+          Math.abs(blk.body.velocity.x) + Math.abs(blk.body.velocity.y) > 0.14 ||
+          Math.abs(blk.body.angularVelocity) > 0.005)
+      ) {
+        this.wakeBody(blk.body);
+      }
       if (blk.tntFuse !== undefined && blk.tntFuse > 0) {
         activeFuses += 1;
         blk.tntFuse -= FIXED_DT;
@@ -6109,6 +6320,7 @@ export class NeighborhoodSimulation {
       if (blk.boilerFuse !== undefined && blk.boilerFuse > 0) {
         activeFuses += 1;
         blk.boilerFuse -= FIXED_DT;
+        this.wakeBody(blk.body);
         Matter.Body.setVelocity(blk.body, {
           x: (this.matchRng() - 0.5) * 2.2,
           y: -1.4,
@@ -6128,6 +6340,7 @@ export class NeighborhoodSimulation {
       if (blk.boilerLaunching) {
         activeFuses += 1;
         blk.boilerFlightTime = (blk.boilerFlightTime ?? 0) - FIXED_DT;
+        this.wakeBody(blk.body);
         Matter.Body.setVelocity(blk.body, {
           x: blk.body.velocity.x * 0.94,
           y: Math.min(blk.body.velocity.y - 1.5, -19.5),
@@ -6151,12 +6364,16 @@ export class NeighborhoodSimulation {
           );
           if (dist <= 64) {
             nbr.impactDmgCooldown = 0.24;
+            this.wakeBody(nbr.body);
             Matter.Body.setVelocity(nbr.body, {
               x: nbr.body.velocity.x * 0.5 + (nbr.body.position.x >= blk.body.position.x ? 2.5 : -2.5),
               y: -12,
             });
             this.damageNeighbor(nbr.id, 24, 'SCALDED!');
           }
+        }
+        if (boilerTopCeiling === null) {
+          boilerTopCeiling = Math.min(-120, this.getMinStructureTopY() - 120);
         }
         if ((blk.boilerFlightTime ?? 0) <= 0 || blk.body.position.y < boilerTopCeiling) {
           const pos = { x: blk.body.position.x, y: blk.body.position.y };
@@ -6191,7 +6408,10 @@ export class NeighborhoodSimulation {
         blk.material !== 'steel' &&
         blk.material !== 'glass' &&
         blk.w >= 180 &&
-        blk.w >= blk.h * 2.2
+        blk.w >= blk.h * 2.2 &&
+        ((blk.overhangTicks ?? 0) > 0 ||
+          Math.abs(blk.body.angle) >= 0.34 ||
+          (blk.hp < blk.maxHp * 0.48 && Math.abs(blk.body.angle) >= 0.16))
       ) {
         const supportIds = new Set<string>();
         for (const j of this.joints) {
@@ -6300,9 +6520,12 @@ export class NeighborhoodSimulation {
         this.removeBlock(blk.id);
       }
     }
+    this.blockIterBuf.length = 0;
 
-    // Evaluate torque-carrying structural mortar/nail seam & ground-foundation anchor joints (active in both live & title preview!)
-    if (this.settleGrace <= 0 && this.joints.length > 0) {
+    // Evaluate torque-carrying structural mortar/nail seam & ground-foundation anchor joints:
+    // active (non-rupturing) during settleGrace so tall stacks settle cohesively without lateral drift,
+    // and live (rupture-enabled) after settleGrace while skipping sleeping islands!
+    if (this.joints.length > 0) {
       for (let i = this.joints.length - 1; i >= 0; i--) {
         const jnt = this.joints[i];
         const a = this.blocks.get(jnt.blockAId);
@@ -6310,6 +6533,9 @@ export class NeighborhoodSimulation {
         const b = isGroundAnchor ? undefined : this.blocks.get(jnt.blockBId);
         if (!a || (!isGroundAnchor && !b)) {
           this.joints.splice(i, 1);
+          continue;
+        }
+        if (a.body.isSleeping && (isGroundAnchor || b!.body.isSleeping)) {
           continue;
         }
         const wa = this.bodyLocalToWorld(a.body, jnt.localA);
@@ -6332,8 +6558,10 @@ export class NeighborhoodSimulation {
         const maxAngle = jnt.maxAngle * hpScale * fireWeakScale;
         const strain = computeJointStrain(stretch, angleErr, maxStretch, maxAngle);
 
-        if (strain.ruptured && !this.config.ambientPreview) {
+        if (strain.ruptured && this.settleGrace <= 0 && !this.config.ambientPreview) {
           this.joints.splice(i, 1);
+          this.wakeBody(a.body);
+          if (b) this.wakeBody(b.body);
           if (this.jointSnapEventsThisStep < 3) {
             this.jointSnapEventsThisStep += 1;
             this.pushEvent({
@@ -6383,11 +6611,15 @@ export class NeighborhoodSimulation {
               jnt.isButtSlab && (Math.abs(dy) > 5.0 || Math.abs(angleErr) > 0.16);
             const fx = nx * clampedF;
             const fy =
-              ny *
-              clampedF *
-              (isSkyhookPull ? 0.05 : buttVerticalDrop ? BUTT_SLAB_STIFF_SCALE : 1.0);
+              this.settleGrace > 0
+                ? 0
+                : ny *
+                  clampedF *
+                  (isSkyhookPull ? 0.05 : buttVerticalDrop ? BUTT_SLAB_STIFF_SCALE : 1.0);
+            this.wakeBody(a.body);
             Matter.Body.applyForce(a.body, wa, { x: fx, y: fy });
             if (b) {
+              this.wakeBody(b.body);
               Matter.Body.applyForce(b.body, wb, { x: -fx, y: -fy });
             }
           }
@@ -6417,8 +6649,10 @@ export class NeighborhoodSimulation {
               (signedErr * jnt.angularStiffness * staticStiffScale + relOmega * 0.045) * angWeight
             )
           );
+          this.wakeBody(a.body);
           Matter.Body.setAngularVelocity(a.body, a.body.angularVelocity + angularImpulse);
           if (b) {
+            this.wakeBody(b.body);
             Matter.Body.setAngularVelocity(b.body, b.body.angularVelocity - angularImpulse);
           }
         }
@@ -6510,6 +6744,7 @@ export class NeighborhoodSimulation {
               hp: blk.hp,
               maxHp: blk.maxHp,
             });
+            this.wakeBody(blk.body);
             Matter.Body.applyForce(blk.body, blk.body.position, {
               x: f.x * matScale,
               y: f.y * matScale,
@@ -6519,6 +6754,7 @@ export class NeighborhoodSimulation {
         for (const deb of this.debris) {
           const f = computeMagnetPullForce(deb.body.position, vPos, deb.body.mass);
           if (f.x !== 0 || f.y !== 0) {
+            this.wakeBody(deb.body);
             Matter.Body.applyForce(deb.body, deb.body.position, f);
           }
         }
@@ -6526,6 +6762,7 @@ export class NeighborhoodSimulation {
           if (!nbr.alive) continue;
           const f = computeMagnetPullForce(nbr.body.position, vPos, nbr.body.mass);
           if (f.x !== 0 || f.y !== 0) {
+            this.wakeBody(nbr.body);
             Matter.Body.applyForce(nbr.body, nbr.body.position, { x: f.x * 0.55, y: f.y * 0.55 });
           }
         }
@@ -6761,21 +6998,29 @@ export class NeighborhoodSimulation {
     // Step Matter.js physics at exact 120Hz (8.333ms)
     Matter.Engine.update(this.engine, FIXED_DT * 1000);
 
-    // Track structural motion once per tick so renderer wallpaper/ornament caches invalidate automatically
+    // Track structural motion (throttled to <=20Hz) so renderer wallpaper/ornament caches invalidate without churn
     if (this.settleGrace <= 0) {
-      for (const blk of this.blocks.values()) {
-        if (blk.isStatic) continue;
-        const prev = this.prevPos.get(blk.id);
-        if (!prev) continue;
-        const dx = blk.body.position.x - prev.x;
-        const dy = blk.body.position.y - prev.y;
-        const da = Math.abs(blk.body.angle - prev.angle);
-        if (dx * dx + dy * dy > 1.0 || da > 0.02) {
-          this.structureVersion += 1;
-          break;
+      if (this.tick - this.lastMotionVersionTick >= 6) {
+        for (const blk of this.blocks.values()) {
+          if (blk.isStatic || blk.body.isSleeping) continue;
+          const prev = this.prevPos.get(blk.id);
+          if (!prev) continue;
+          const dx = blk.body.position.x - prev.x;
+          const dy = blk.body.position.y - prev.y;
+          const da = Math.abs(blk.body.angle - prev.angle);
+          if (dx * dx + dy * dy > 1.0 || da > 0.02) {
+            this.structureVersion += 1;
+            this.lastMotionVersionTick = this.tick;
+            break;
+          }
         }
       }
-      this.refreshLoadBearingClassification();
+      if (
+        this.loadBearingCacheVersion !== this.structureVersion &&
+        (this.loadBearingCacheVersion === -1 || this.tick - this.lastLoadBearingTick >= 15)
+      ) {
+        this.refreshLoadBearingClassification();
+      }
     }
 
     // Step Moving Trampoline Shields & check swept deflections, Sky Surprises, Arena Gadgets & Mystery Boxes
@@ -7255,6 +7500,7 @@ export class NeighborhoodSimulation {
         color: '#ef4444',
       });
       // Fatigue mortar joints during Sudden Death quakes
+      this.wakeAllDynamic();
       for (const jnt of this.joints) {
         jnt.maxStretch = Math.max(3.5, jnt.maxStretch * 0.94);
       }
@@ -7310,6 +7556,7 @@ export class NeighborhoodSimulation {
       }
     }
 
+    this.refreshLoadBearingClassification();
     this.selectNextActiveNeighbor(this.activeTeam);
 
     if (this.config.aiTeams[this.activeTeam]) {
@@ -7413,34 +7660,58 @@ export class NeighborhoodSimulation {
     return Math.min(100, Math.max(0, Math.round((this.computeTeamBlockHp(team) / base) * 100)));
   }
 
+  private setPrevPos(id: string, x: number, y: number, angle: number): void {
+    const existing = this.prevPos.get(id);
+    if (existing) {
+      existing.x = x;
+      existing.y = y;
+      existing.angle = angle;
+    } else {
+      this.prevPos.set(id, { x, y, angle });
+    }
+  }
+
   private capturePrevTransforms(): void {
     for (const blk of this.blocks.values()) {
-      this.prevPos.set(blk.id, {
-        x: blk.body.position.x,
-        y: blk.body.position.y,
-        angle: blk.body.angle,
-      });
+      const existing = this.prevPos.get(blk.id);
+      if (existing) {
+        if (blk.isStatic || blk.body.isSleeping) {
+          if (
+            existing.x !== blk.body.position.x ||
+            existing.y !== blk.body.position.y ||
+            existing.angle !== blk.body.angle
+          ) {
+            existing.x = blk.body.position.x;
+            existing.y = blk.body.position.y;
+            existing.angle = blk.body.angle;
+          }
+          continue;
+        }
+        existing.x = blk.body.position.x;
+        existing.y = blk.body.position.y;
+        existing.angle = blk.body.angle;
+      } else {
+        this.prevPos.set(blk.id, {
+          x: blk.body.position.x,
+          y: blk.body.position.y,
+          angle: blk.body.angle,
+        });
+      }
     }
-    for (const deb of this.debris) {
-      this.prevPos.set(deb.id, {
-        x: deb.body.position.x,
-        y: deb.body.position.y,
-        angle: deb.body.angle,
-      });
+    for (let i = 0; i < this.debris.length; i++) {
+      const deb = this.debris[i];
+      this.setPrevPos(deb.id, deb.body.position.x, deb.body.position.y, deb.body.angle);
     }
     for (const nbr of this.neighbors.values()) {
-      this.prevPos.set(nbr.id, {
-        x: nbr.body.position.x,
-        y: nbr.body.position.y,
-        angle: nbr.alive ? nbr.tiltAngle : nbr.body.angle,
-      });
+      this.setPrevPos(
+        nbr.id,
+        nbr.body.position.x,
+        nbr.body.position.y,
+        nbr.alive ? nbr.tiltAngle : nbr.body.angle
+      );
     }
     for (const proj of this.projectiles.values()) {
-      this.prevPos.set(proj.id, {
-        x: proj.body.position.x,
-        y: proj.body.position.y,
-        angle: proj.body.angle,
-      });
+      this.setPrevPos(proj.id, proj.body.position.x, proj.body.position.y, proj.body.angle);
     }
   }
 

@@ -385,6 +385,9 @@ export default function App() {
   const [panMode, setPanMode] = useState(false);
   const panModeRef = useRef(false);
   const lastZoomDisplayRef = useRef(1);
+  const lastZoomSyncMsRef = useRef(0);
+  const latestSnapRef = useRef<WorldSnapshot | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
 
   // Persisted audio/camera/onboarding preferences
   const [initialPrefs] = useState(() => loadSavedPrefs());
@@ -473,15 +476,19 @@ export default function App() {
     }
   }, []);
 
-  const syncZoomDisplay = useCallback((rawMult: number) => {
+  const syncZoomDisplay = useCallback((rawMult: number, immediate = false) => {
     const rounded = rawMult <= 1.03 ? 1 : Math.round(rawMult * 10) / 10;
-    if (rounded !== lastZoomDisplayRef.current) {
-      lastZoomDisplayRef.current = rounded;
-      setZoomMult(rounded);
-    }
     if (rounded <= 1 && panModeRef.current) {
       panModeRef.current = false;
       setPanMode(false);
+    }
+    if (rounded !== lastZoomDisplayRef.current) {
+      const now = performance.now();
+      if (immediate || rounded === 1 || now - lastZoomSyncMsRef.current >= 250) {
+        lastZoomDisplayRef.current = rounded;
+        lastZoomSyncMsRef.current = now;
+        setZoomMult(rounded);
+      }
     }
   }, []);
 
@@ -502,10 +509,20 @@ export default function App() {
   }, [persistPrefs]);
 
   const getCurrentSnapshot = useCallback((): WorldSnapshot | null => {
+    if (latestSnapRef.current) return latestSnapRef.current;
     if (modeRef.current === 'online') {
       return netRef.current?.getInterpolatedSnapshot(performance.now(), null) ?? null;
     }
     return simRef.current?.getSnapshot(1) ?? null;
+  }, []);
+
+  const getCanvasRect = useCallback((refresh = false): DOMRect | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    if (refresh || !canvasRectRef.current) {
+      canvasRectRef.current = canvas.getBoundingClientRect();
+    }
+    return canvasRectRef.current;
   }, []);
 
   const handleZoomIn = useCallback(() => {
@@ -513,7 +530,7 @@ export default function App() {
     if (!renderer || screenRef.current !== 'playing') return;
     audioRef.current?.playUiClick();
     const next = renderer.zoomByStep(1, getCurrentSnapshot());
-    syncZoomDisplay(next);
+    syncZoomDisplay(next, true);
   }, [getCurrentSnapshot, syncZoomDisplay]);
 
   const handleZoomOut = useCallback(() => {
@@ -521,7 +538,7 @@ export default function App() {
     if (!renderer || screenRef.current !== 'playing') return;
     audioRef.current?.playUiClick();
     const next = renderer.zoomByStep(-1, getCurrentSnapshot());
-    syncZoomDisplay(next);
+    syncZoomDisplay(next, true);
   }, [getCurrentSnapshot, syncZoomDisplay]);
 
   const handleFocusPreset = useCallback(
@@ -530,7 +547,7 @@ export default function App() {
       if (!renderer || screenRef.current !== 'playing') return;
       audioRef.current?.playUiClick();
       const next = renderer.focusPreset(preset, getCurrentSnapshot());
-      syncZoomDisplay(next);
+      syncZoomDisplay(next, true);
     },
     [getCurrentSnapshot, syncZoomDisplay]
   );
@@ -542,10 +559,10 @@ export default function App() {
     const status = renderer.getCameraStatus();
     if (status.effectiveZoomMult > 1.08 || status.zoomMult > 1.03) {
       const next = renderer.focusPreset('overview', getCurrentSnapshot());
-      syncZoomDisplay(next);
+      syncZoomDisplay(next, true);
     } else {
       const next = renderer.focusPreset('shooter', getCurrentSnapshot(), 2.1);
-      syncZoomDisplay(next);
+      syncZoomDisplay(next, true);
     }
   }, [getCurrentSnapshot, syncZoomDisplay]);
 
@@ -556,7 +573,7 @@ export default function App() {
     const status = renderer.getCameraStatus();
     if (!panModeRef.current && status.effectiveZoomMult <= 1.03 && status.zoomMult <= 1.03) {
       const next = renderer.focusPreset('shooter', getCurrentSnapshot(), 1.85);
-      syncZoomDisplay(next);
+      syncZoomDisplay(next, true);
     }
     const nextPan = !panModeRef.current;
     panModeRef.current = nextPan;
@@ -757,6 +774,7 @@ export default function App() {
           leftMapOverride: previewOverride,
           rightMapOverride: previewOverride ? (nextMirror ? previewOverride : undefined) : undefined,
         });
+        latestSnapRef.current = simRef.current.getSnapshot(1);
         previewDirtyRef.current = true;
       }
     },
@@ -848,6 +866,7 @@ export default function App() {
         leftMapOverride: mapId,
         rightMapOverride: mirrorModeRef.current ? mapId : undefined,
       });
+      latestSnapRef.current = simRef.current.getSnapshot(1);
       previewDirtyRef.current = true;
     }
   }, []);
@@ -865,6 +884,7 @@ export default function App() {
         mirrorMode: mirrorModeRef.current,
         enabledMaps: enabledMapsRef.current,
       });
+      latestSnapRef.current = simRef.current.getSnapshot(1);
       previewDirtyRef.current = true;
     }
   }, []);
@@ -989,8 +1009,9 @@ export default function App() {
       });
 
       const snap = simRef.current?.getSnapshot(1) ?? null;
+      latestSnapRef.current = snap;
       rendererRef.current?.resetCameraImmediate(snap);
-      syncZoomDisplay(rendererRef.current?.getCameraStatus().zoomMult ?? 1);
+      syncZoomDisplay(rendererRef.current?.getCameraStatus().zoomMult ?? 1, true);
 
       if (snap) {
         lastHudSigRef.current = hudSignature(snap.hud);
@@ -1187,8 +1208,9 @@ export default function App() {
       enabledMaps: enabledMapsRef.current,
     });
     const titleSnap = simRef.current?.getSnapshot(1) ?? null;
+    latestSnapRef.current = titleSnap;
     rendererRef.current?.resetCameraImmediate(titleSnap);
-    syncZoomDisplay(1);
+    syncZoomDisplay(1, true);
     syncBodyState('title');
   }, [clearAiDraftTimer, syncBodyState, syncZoomDisplay]);
 
@@ -1211,7 +1233,10 @@ export default function App() {
       netRef.current?.fireShot(pull, weapon);
       return;
     }
-    simRef.current?.fireShot(team, pull, weapon);
+    const sim = simRef.current;
+    if (sim?.fireShot(team, pull, weapon)) {
+      latestSnapRef.current = sim.getSnapshot(1);
+    }
   }, []);
 
   const handleTriggerAbility = useCallback((targetWorld?: Vec2) => {
@@ -1221,8 +1246,19 @@ export default function App() {
     }
     const sim = simRef.current;
     if (!sim) return;
-    const snap = sim.getSnapshot(1);
-    sim.triggerActiveAbility(snap.hud.activeTeam, targetWorld);
+    const snap = latestSnapRef.current ?? sim.getSnapshot(1);
+    if (sim.triggerActiveAbility(snap.hud.activeTeam, targetWorld)) {
+      latestSnapRef.current = sim.getSnapshot(1);
+    }
+  }, []);
+
+  const handleHudTriggerAbility = useCallback(() => {
+    handleTriggerAbility();
+  }, [handleTriggerAbility]);
+
+  const handleTogglePhoneController = useCallback(() => {
+    audioRef.current?.playUiClick();
+    setPhoneControllerOpen((prev) => !prev);
   }, []);
 
   const handleSelectNeighbor = useCallback((neighborId: string) => {
@@ -1235,7 +1271,9 @@ export default function App() {
     const sim = simRef.current;
     if (!sim) return;
     const snap = sim.getSnapshot(1);
-    sim.selectActiveNeighbor(snap.hud.activeTeam, neighborId);
+    if (sim.selectActiveNeighbor(snap.hud.activeTeam, neighborId)) {
+      latestSnapRef.current = sim.getSnapshot(1);
+    }
   }, []);
 
   const handleSelectWeapon = useCallback((weapon: WeaponId) => {
@@ -1247,7 +1285,9 @@ export default function App() {
     const sim = simRef.current;
     if (!sim) return;
     const snap = sim.getSnapshot(1);
-    sim.selectWeapon(snap.hud.activeTeam, weapon);
+    if (sim.selectWeapon(snap.hud.activeTeam, weapon)) {
+      latestSnapRef.current = sim.getSnapshot(1);
+    }
   }, []);
 
   const handleToggleSuperWeapon = useCallback(() => {
@@ -1278,6 +1318,7 @@ export default function App() {
     if (simWithTactics?.performRoomHop?.(snap.hud.activeTeam)) {
       audioRef.current?.playUiClick();
       cancelAllInputRef.current(true);
+      latestSnapRef.current = simRef.current?.getSnapshot(1) ?? latestSnapRef.current;
     }
   }, [canLocalControl, getCurrentSnapshot]);
 
@@ -1297,6 +1338,7 @@ export default function App() {
     const simWithTactics = simRef.current as (NeighborhoodSimulation & TacticalSimActions) | null;
     if (simWithTactics?.performBrace?.(snap.hud.activeTeam)) {
       audioRef.current?.playUiClick();
+      latestSnapRef.current = simRef.current?.getSnapshot(1) ?? latestSnapRef.current;
     }
   }, [canLocalControl, getCurrentSnapshot]);
 
@@ -1416,6 +1458,7 @@ export default function App() {
     canLocalControl,
     canLocalTriggerAbility,
     syncZoomDisplay,
+    getCanvasRect,
     onFireShot: handleFireShot,
     onTriggerAbility: handleTriggerAbility,
     onFocusPreset: handleFocusPreset,
@@ -1498,8 +1541,9 @@ export default function App() {
         cancelAllInputRef.current(false);
         particles.clear();
         renderer.clearScorchMarks();
+        latestSnapRef.current = snap;
         renderer.resetCameraImmediate(snap);
-        syncZoomDisplay(renderer.getCameraStatus().zoomMult);
+        syncZoomDisplay(renderer.getCameraStatus().zoomMult, true);
         lastHudSigRef.current = hudSignature(snap.hud);
         setHud(snap.hud);
         const charges = extractAbilityCharges(snap);
@@ -1511,6 +1555,7 @@ export default function App() {
         syncBodyState('playing');
       },
       onWorldSnapshot: (snap, events) => {
+        latestSnapRef.current = snap;
         if (events.length > 0) {
           processEvents(events, snap);
         }
@@ -1551,7 +1596,7 @@ export default function App() {
     // so mobile portrait viewports compute exact frame-0 camera framing without a 1280x720 flash!
     const canvas = canvasRef.current;
     const wrap = canvasWrapRef.current;
-    let cachedCtx: CanvasRenderingContext2D | null = canvas?.getContext('2d') ?? null;
+    let cachedCtx: CanvasRenderingContext2D | null = canvas?.getContext('2d', { alpha: false }) ?? null;
     let viewW = window.innerWidth;
     let viewH = window.innerHeight;
     let pausedFramePainted = false;
@@ -1560,9 +1605,12 @@ export default function App() {
     const updateCanvasSize = () => {
       if (!canvas || !wrap) return;
       const rect = wrap.getBoundingClientRect();
+      canvasRectRef.current = canvas.getBoundingClientRect();
       viewW = Math.max(320, Math.round(rect.width || window.innerWidth));
       viewH = Math.max(240, Math.round(rect.height || window.innerHeight));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // Keep phones razor-sharp @ 2x while capping HiDPI desktop backing store to <= 3 MP (3-5x less raster fill!)
+      const pixelCapDpr = Math.sqrt(3_000_000 / Math.max(1, viewW * viewH));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.max(1, pixelCapDpr));
       canvas.width = Math.round(viewW * dpr);
       canvas.height = Math.round(viewH * dpr);
       renderer.director.viewportW = viewW;
@@ -1570,13 +1618,18 @@ export default function App() {
       renderer.camera.viewportW = viewW;
       renderer.camera.viewportH = viewH;
       if (!cachedCtx) {
-        cachedCtx = canvas.getContext('2d');
+        cachedCtx = canvas.getContext('2d', { alpha: false });
       }
       if (cachedCtx) {
         cachedCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
       // Force repaint so resizing/rotating while paused never leaves a blank canvas
       pausedFramePainted = false;
+    };
+    const refreshCanvasRectOnly = () => {
+      if (canvas) {
+        canvasRectRef.current = canvas.getBoundingClientRect();
+      }
     };
     updateCanvasSize();
     const ro = new ResizeObserver(updateCanvasSize);
@@ -1590,6 +1643,7 @@ export default function App() {
       }, 120);
     };
     window.addEventListener('resize', onOrientationOrResize);
+    window.addEventListener('scroll', refreshCanvasRectOnly, { passive: true });
     window.addEventListener('orientationchange', onOrientationOrResize);
     window.visualViewport?.addEventListener('resize', onOrientationOrResize);
 
@@ -1691,7 +1745,9 @@ export default function App() {
           rightMapOverride: validRmapParam ?? (validMapParam && mirrorModeRef.current ? validMapParam : undefined),
         });
       }
-      renderer.resetCameraImmediate(sim.getSnapshot(1));
+      const bootSnap = sim.getSnapshot(1);
+      latestSnapRef.current = bootSnap;
+      renderer.resetCameraImmediate(bootSnap);
       document.body.dataset.state = 'title';
     }
 
@@ -1748,49 +1804,68 @@ export default function App() {
         if (baseSnap) {
           const liveAim = stepFrameInputRef.current(baseSnap, rawDt);
           snap = liveAim ? { ...baseSnap, aim: liveAim } : baseSnap;
+          latestSnapRef.current = snap;
         }
       } else {
-        let pendingEvents: SimEvent[] = [];
-        if (!isPaused && hitstopRef.current <= 0) {
-          accumulator += rawDt * timeScale;
-          let steps = 0;
-          while (accumulator >= FIXED_DT && steps < 6) {
-            sim.stepFixed();
-            accumulator -= FIXED_DT;
-            steps++;
-          }
-          if (accumulator > FIXED_DT * 6) {
-            accumulator = 0;
-          }
-          pendingEvents = sim.drainEvents();
-        }
+        // Once Title Screen preview houses finish settling (tick > 180), pause Matter physics
+        // while keeping 60-120fps ambient sky, birds, clouds & camera panning silky smooth!
+        const prevTitleSnap = latestSnapRef.current;
+        const titlePreviewSettled =
+          isTitle &&
+          prevTitleSnap !== null &&
+          prevTitleSnap.tick > 180 &&
+          prevTitleSnap.projectiles.length === 0 &&
+          prevTitleSnap.shockwaves.length === 0;
 
-        const alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
-        snap = sim.getSnapshot(alpha);
-
-        // Process events AFTER grabbing fresh post-step snapshot so final-KO detection sees updated alive counts!
-        if (pendingEvents.length > 0) {
-          processEvents(pendingEvents, snap);
-        }
-
-        if (!isTitle) {
-          const liveAim = stepFrameInputRef.current(snap, rawDt);
-          if (liveAim) {
-            snap = { ...snap, aim: liveAim };
+        if (titlePreviewSettled) {
+          accumulator = 0;
+          snap = prevTitleSnap;
+        } else {
+          let pendingEvents: SimEvent[] = [];
+          if (!isPaused && hitstopRef.current <= 0) {
+            accumulator += rawDt * timeScale;
+            let steps = 0;
+            // Cap catch-up to 4 fixed steps per rAF and clamp accumulator smoothly to avoid spiral-of-death lag
+            while (accumulator >= FIXED_DT && steps < 4) {
+              sim.stepFixed();
+              accumulator -= FIXED_DT;
+              steps++;
+            }
+            if (accumulator > FIXED_DT * 3) {
+              accumulator = FIXED_DT * 3;
+            }
+            pendingEvents = sim.drainEvents();
           }
 
-          const sig = hudSignature(snap.hud);
-          if (sig !== lastHudSigRef.current) {
-            lastHudSigRef.current = sig;
-            setHud(snap.hud);
+          const alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
+          snap = sim.getSnapshot(alpha);
+          latestSnapRef.current = snap;
+
+          // Process events AFTER grabbing fresh post-step snapshot so final-KO detection sees updated alive counts!
+          if (pendingEvents.length > 0) {
+            processEvents(pendingEvents, snap);
           }
-          const charges = extractAbilityCharges(snap);
-          if (charges !== lastAbilityChargesRef.current) {
-            lastAbilityChargesRef.current = charges;
-            setAbilityChargesLeft(charges);
-          }
-          if (snap.hud.phase === 'gameover' && snap.hud.stats && screenRef.current === 'playing') {
-            pendingGameoverStatsRef.current = snap.hud.stats;
+
+          if (!isTitle) {
+            const liveAim = stepFrameInputRef.current(snap, rawDt);
+            if (liveAim) {
+              snap = { ...snap, aim: liveAim };
+              latestSnapRef.current = snap;
+            }
+
+            const sig = hudSignature(snap.hud);
+            if (sig !== lastHudSigRef.current) {
+              lastHudSigRef.current = sig;
+              setHud(snap.hud);
+            }
+            const charges = extractAbilityCharges(snap);
+            if (charges !== lastAbilityChargesRef.current) {
+              lastAbilityChargesRef.current = charges;
+              setAbilityChargesLeft(charges);
+            }
+            if (snap.hud.phase === 'gameover' && snap.hud.stats && screenRef.current === 'playing') {
+              pendingGameoverStatsRef.current = snap.hud.stats;
+            }
           }
         }
       }
@@ -1822,16 +1897,16 @@ export default function App() {
         }
 
         if (!cachedCtx) {
-          cachedCtx = canvas.getContext('2d');
+          cachedCtx = canvas.getContext('2d', { alpha: false });
         }
         if (cachedCtx) {
           const animSec = worldAnimSecRef.current;
           renderer.updateCamera(rawDt, viewW, viewH, snap, isTitle, animSec, fxDt);
           renderer.render(cachedCtx, viewW, viewH, snap, particles, animSec, isTitle);
 
-          // Keep HUD zoom readout smoothly in sync with CameraDirector zoom (updates state only on 0.1x change)
+          // Keep HUD zoom readout smoothly in sync (throttled <= 4Hz during easing/breathing so <App> never churns)
           if (screenRef.current === 'playing') {
-            syncZoomDisplay(renderer.getCameraStatus().zoomMult);
+            syncZoomDisplay(renderer.getCameraStatus().zoomMult, false);
           }
 
           // Defer GameOverModal until dramatic Final-KO close-up slow-mo finishes playing out
@@ -1860,6 +1935,7 @@ export default function App() {
       if (resizeTimerId !== null) window.clearTimeout(resizeTimerId);
       ro.disconnect();
       window.removeEventListener('resize', onOrientationOrResize);
+      window.removeEventListener('scroll', refreshCanvasRectOnly);
       window.removeEventListener('orientationchange', onOrientationOrResize);
       window.visualViewport?.removeEventListener('resize', onOrientationOrResize);
       audio.setWindAmbience(0);
@@ -2072,11 +2148,8 @@ export default function App() {
           onSelectWeapon={handleSelectWeapon}
           onRoomHop={handleRoomHop}
           onBrace={handleBrace}
-          onTogglePhoneController={() => {
-            audioRef.current?.playUiClick();
-            setPhoneControllerOpen((prev) => !prev);
-          }}
-          onTriggerAbility={() => handleTriggerAbility()}
+          onTogglePhoneController={handleTogglePhoneController}
+          onTriggerAbility={handleHudTriggerAbility}
           onToggleMute={handleToggleMute}
           onPause={handlePauseToggle}
           onRestart={handleRestart}

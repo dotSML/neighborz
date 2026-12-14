@@ -24,6 +24,13 @@ export class SoundEngine {
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private reverbSend: GainNode | null = null;
+  private explosionShaper: WaveShaperNode | null = null;
+  private panBuses: Array<{
+    dry: GainNode;
+    wet: GainNode;
+    panner: StereoPannerNode | null;
+    wetSend: GainNode | null;
+  }> = [];
   private windSrc: AudioBufferSourceNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
@@ -106,6 +113,26 @@ export class SoundEngine {
     this.windFilter = null;
     this.windGain = null;
 
+    for (const slot of this.panBuses) {
+      try {
+        slot.dry.disconnect();
+        slot.wet.disconnect();
+        slot.panner?.disconnect();
+        slot.wetSend?.disconnect();
+      } catch {
+        // Ignore teardown race
+      }
+    }
+    this.panBuses = [];
+    if (this.explosionShaper) {
+      try {
+        this.explosionShaper.disconnect();
+      } catch {
+        // Ignore teardown race
+      }
+      this.explosionShaper = null;
+    }
+
     if (this.ctx) {
       try {
         this.ctx.close().catch(() => {});
@@ -178,7 +205,7 @@ export class SoundEngine {
     this.whiteNoiseBuffer = this.createNoiseBuffer(ctx, 1.5, 'white');
     this.brownNoiseBuffer = this.createNoiseBuffer(ctx, 1.5, 'brown');
 
-    // Warm soft-clip saturation curve for weighty cartoon explosions
+    // Warm soft-clip saturation curve + SINGLE shared WaveShaperNode (zero per-blast node leak!)
     const samples = 512;
     const curve = new Float32Array(new ArrayBuffer(samples * 4));
     for (let i = 0; i < samples; i++) {
@@ -186,6 +213,43 @@ export class SoundEngine {
       curve[i] = Math.tanh(x * 2.4);
     }
     this.warmClipCurve = curve;
+    try {
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = curve;
+      shaper.oversample = '2x';
+      shaper.connect(masterGain);
+      const shaperRev = ctx.createGain();
+      shaperRev.gain.setValueAtTime(0.32, ctx.currentTime);
+      shaper.connect(shaperRev);
+      shaperRev.connect(reverbSend);
+      this.explosionShaper = shaper;
+    } catch {
+      this.explosionShaper = null;
+    }
+
+    // Fixed 9-slot stereo panner bus pool (-1.0 .. +1.0 in 0.25 steps): ZERO per-voice Gain/Panner leaks!
+    const panValues = [-1.0, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1.0];
+    this.panBuses = panValues.map((panVal) => {
+      const dry = ctx.createGain();
+      const wet = ctx.createGain();
+      let panner: StereoPannerNode | null = null;
+      let wetSend: GainNode | null = null;
+      if (typeof ctx.createStereoPanner === 'function') {
+        panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(Math.max(-0.8, Math.min(0.8, panVal)), ctx.currentTime);
+        dry.connect(panner);
+        wet.connect(panner);
+        panner.connect(masterGain);
+      } else {
+        dry.connect(masterGain);
+        wet.connect(masterGain);
+      }
+      wetSend = ctx.createGain();
+      wetSend.gain.setValueAtTime(0.38, ctx.currentTime);
+      wet.connect(wetSend);
+      wetSend.connect(reverbSend);
+      return { dry, wet, panner, wetSend };
+    });
   }
 
   private createNoiseBuffer(ctx: AudioContext, durationSec: number, color: 'white' | 'brown'): AudioBuffer {
@@ -223,31 +287,17 @@ export class SoundEngine {
     return buffer;
   }
 
-  private createVoiceOutput(ctx: AudioContext, pan: number, reverbAmount = 0): GainNode {
-    const bus = ctx.createGain();
-    const target = this.masterGain ?? ctx.destination;
-
-    if (typeof ctx.createStereoPanner === 'function') {
-      const panner = ctx.createStereoPanner();
-      panner.pan.setValueAtTime(Math.max(-0.8, Math.min(0.8, pan)), ctx.currentTime);
-      bus.connect(panner);
-      panner.connect(target);
-      if (reverbAmount > 0 && this.reverbSend) {
-        const send = ctx.createGain();
-        send.gain.setValueAtTime(reverbAmount, ctx.currentTime);
-        panner.connect(send);
-        send.connect(this.reverbSend);
-      }
-    } else {
-      bus.connect(target);
-      if (reverbAmount > 0 && this.reverbSend) {
-        const send = ctx.createGain();
-        send.gain.setValueAtTime(reverbAmount, ctx.currentTime);
-        bus.connect(send);
-        send.connect(this.reverbSend);
-      }
+  private createVoiceOutput(ctx: AudioContext, pan: number, reverbAmount = 0): AudioNode {
+    if (this.panBuses.length > 0) {
+      const clampedPan = Math.max(-1, Math.min(1, Number.isFinite(pan) ? pan : 0));
+      const idx = Math.max(
+        0,
+        Math.min(this.panBuses.length - 1, Math.round(((clampedPan + 1) * 0.5) * (this.panBuses.length - 1)))
+      );
+      const slot = this.panBuses[idx];
+      return reverbAmount >= 0.16 ? slot.wet : slot.dry;
     }
-    return bus;
+    return this.masterGain ?? ctx.destination;
   }
 
   private pitchJitter(base: number, spread = 0.14): number {
@@ -720,14 +770,11 @@ export class SoundEngine {
         const dur = 0.42 + scale * 0.22;
         const out = this.createVoiceOutput(ctx, pan, 0.48);
 
-        // Warm soft-clip bus for cinematic low-end punch
-        const shaper = ctx.createWaveShaper();
-        if (this.warmClipCurve) shaper.curve = this.warmClipCurve;
-        shaper.oversample = '2x';
-        shaper.connect(out);
+        // Shared warm soft-clip bus for cinematic low-end punch (0 WaveShaperNodes allocated per blast!)
+        const shaperDest: AudioNode = this.explosionShaper ?? out;
 
         // 1. Sub-bass chest-thump drop
-        this.triggerTone(ctx, shaper, {
+        this.triggerTone(ctx, shaperDest, {
           startTime: t0,
           duration: dur * 0.85,
           type: 'sine',
@@ -750,7 +797,7 @@ export class SoundEngine {
         });
 
         // 3. Sweeping heavy brown-noise explosion rumble
-        this.triggerNoise(ctx, shaper, {
+        this.triggerNoise(ctx, shaperDest, {
           startTime: t0,
           duration: dur,
           color: 'brown',

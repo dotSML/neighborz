@@ -153,9 +153,26 @@ export class GameRenderer {
   private allyCheerTimer = 0;
   private hoveredNeighborId: string | null = null;
 
-  // Per-house structural caches keyed by `snap.structureVersion` for 120fps rendering
-  private wallpaperSpanCache = new Map<string, { version: number; spans: VisibleWallpaperSpan[] }>();
+  // Per-house structural & offscreen wallpaper bitmap caches keyed by `snap.structureVersion` for 120fps rendering
+  private wallpaperSpanCache = new Map<
+    string,
+    { version: number; lastComputedSec: number; spans: VisibleWallpaperSpan[] }
+  >();
+  private wallpaperBitmapCache = new Map<
+    string,
+    {
+      version: number;
+      lastBakeSec: number;
+      canvas: HTMLCanvasElement;
+      minX: number;
+      minY: number;
+      w: number;
+      h: number;
+      scale: number;
+    }
+  >();
   private supportCacheVersion = new Map<string, number>();
+  private supportCacheTime = new Map<string, number>();
   private supportCacheValues = new Map<string, boolean>();
   private viewBounds = { minX: -2600, maxX: WORLD_WIDTH + 2600, minY: -2400, maxY: GROUND_Y + 600 };
 
@@ -230,7 +247,9 @@ export class GameRenderer {
     this.allyCheerTimer = 0;
     this.hoveredNeighborId = null;
     this.wallpaperSpanCache.clear();
+    this.wallpaperBitmapCache.clear();
     this.supportCacheVersion.clear();
+    this.supportCacheTime.clear();
     this.supportCacheValues.clear();
     this.syncCameraFromDirector();
   }
@@ -976,17 +995,25 @@ export class GameRenderer {
     const picketStep = biomeId === 'mesa' ? 46 : 28;
     const minPicketX = Math.max(-2560, Math.floor(this.viewBounds.minX / picketStep) * picketStep - picketStep);
     const maxPicketX = Math.min(WORLD_WIDTH + 2560, Math.ceil(this.viewBounds.maxX / picketStep) * picketStep + picketStep);
-    for (let x = minPicketX; x <= maxPicketX; x += picketStep) {
-      ctx.beginPath();
-      ctx.moveTo(x, GROUND_Y);
-      ctx.lineTo(x, fenceTop + 10);
-      ctx.lineTo(x + 8, fenceTop);
-      ctx.lineTo(x + 16, fenceTop + 10);
-      ctx.lineTo(x + 16, GROUND_Y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+    // Batch ALL visible fence pickets into ONE single path (zoom-LOD rect when zoomed out cuts 80% path ops!)
+    ctx.beginPath();
+    if (this.camera.zoom < 0.52) {
+      const picketH = GROUND_Y - fenceTop - 2;
+      for (let x = minPicketX; x <= maxPicketX; x += picketStep) {
+        ctx.rect(x, fenceTop + 2, 16, picketH);
+      }
+    } else {
+      for (let x = minPicketX; x <= maxPicketX; x += picketStep) {
+        ctx.moveTo(x, GROUND_Y);
+        ctx.lineTo(x, fenceTop + 10);
+        ctx.lineTo(x + 8, fenceTop);
+        ctx.lineTo(x + 16, fenceTop + 10);
+        ctx.lineTo(x + 16, GROUND_Y);
+        ctx.closePath();
+      }
     }
+    ctx.fill();
+    ctx.stroke();
 
     // 4. Swaying neighborhood trees / pines / palms / maples / cacti flanking outer yards & center meadow (strictly clear of Maple @ 960 & Oak @ 3440!)
     const sway = Math.sin(nowSec * 1.6) * (4 + Math.abs(wind) * 0.9) + wind * 1.4;
@@ -1003,6 +1030,7 @@ export class GameRenderer {
       { x: 5020, scale: 1.42, tint: biome.treeTints[2] },
     ];
     for (const tr of trees) {
+      if (tr.x + 220 < this.viewBounds.minX || tr.x - 220 > this.viewBounds.maxX) continue;
       ctx.save();
       ctx.translate(tr.x, GROUND_Y);
 
@@ -1465,14 +1493,28 @@ export class GameRenderer {
     const h = { x: houseX, team, mapId };
     const meta = TEAM_META[h.team];
     const spec = getHouseMapSpec(h.mapId, proceduralSeed, 'left');
+
+    // Whole-house horizontal frustum cull during live gameplay (skips entire off-screen enemy house when zoomed!)
+    if (showSign) {
+      const halfFoot = Math.max((spec.footprintWidth ?? 680) * 0.5, (spec.foundationWidth ?? 0) * 0.5, 360) + 260;
+      if (houseX + halfFoot < this.viewBounds.minX || houseX - halfFoot > this.viewBounds.maxX) {
+        return;
+      }
+    }
+
     const rects = getHouseWallpaperRects(h.team, h.mapId, proceduralSeed);
     const dir = h.team === 'left' ? 1 : -1;
     const cachePrefix = `${team}|${mapId}|${proceduralSeed ?? ''}|${houseX}`;
     const canCacheSupport = Boolean(liveTeamBlocks && structureVersion !== undefined);
     if (canCacheSupport && this.supportCacheVersion.get(cachePrefix) !== structureVersion) {
-      this.supportCacheVersion.set(cachePrefix, structureVersion!);
-      for (const k of Array.from(this.supportCacheValues.keys())) {
-        if (k.startsWith(cachePrefix)) this.supportCacheValues.delete(k);
+      // Debounce ornament support cache invalidation to <= 10Hz during rapid active collapses!
+      const prevTime = this.supportCacheTime.get(cachePrefix) ?? -10;
+      if (nowSec - prevTime >= 0.1 || !this.supportCacheVersion.has(cachePrefix)) {
+        this.supportCacheVersion.set(cachePrefix, structureVersion!);
+        this.supportCacheTime.set(cachePrefix, nowSec);
+        for (const k of Array.from(this.supportCacheValues.keys())) {
+          if (k.startsWith(cachePrefix)) this.supportCacheValues.delete(k);
+        }
       }
     }
     const hasSupport = (relX: number, relY: number, halfW: number, halfH: number, minBlocks = 1): boolean => {
@@ -2139,11 +2181,24 @@ export class GameRenderer {
         const leafSway = Math.sin(nowSec * 1.8 + dir) * (5 + Math.abs(wind) * 0.6) + wind * 1.1;
 
         for (const orn of spec.ornaments) {
+          const ox = orn.x * dir;
+          const oy = orn.y;
+          if (showSign) {
+            const oWorldX = houseX + ox;
+            const oWorldY = GROUND_Y + oy;
+            const oPad = Math.max(orn.width ?? 0, orn.height ?? 0, (orn.radius ?? 0) * 2, 180);
+            if (
+              oWorldX + oPad < this.viewBounds.minX ||
+              oWorldX - oPad > this.viewBounds.maxX ||
+              oWorldY + oPad < this.viewBounds.minY ||
+              oWorldY - oPad > this.viewBounds.maxY
+            ) {
+              continue;
+            }
+          }
           if (!hasSupport(orn.supportX * dir, orn.supportY, orn.supportHalfW, orn.supportHalfH, 1)) {
             continue;
           }
-          const ox = orn.x * dir;
-          const oy = orn.y;
 
           if (orn.kind === 'foliage') {
             const r = orn.radius ?? 112;
@@ -3834,291 +3889,377 @@ export class GameRenderer {
         h.mapId === 'galleon' ||
         spec.wallpaperPattern === 'wood_paneling';
 
-      const drawPatternedWallpaperRect = (left: number, top: number, width: number, height: number) => {
-        ctx.fillStyle = baseWallpaperFill;
-        ctx.fillRect(left, top, width, height);
+      const drawPatternedWallpaperRect = (
+        targetCtx: CanvasRenderingContext2D,
+        left: number,
+        top: number,
+        width: number,
+        height: number,
+        includeMicroPatterns: boolean
+      ) => {
+        targetCtx.fillStyle = baseWallpaperFill;
+        targetCtx.fillRect(left, top, width, height);
         if (width < 22 || height < 24) return;
+        const right = left + width;
+        const bottom = top + height;
         const pat = spec.wallpaperPattern;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(left, top, width, height);
-        ctx.clip();
-        if (pat && pat !== 'solid') {
+
+        if (includeMicroPatterns && pat && pat !== 'solid') {
           if (pat === 'stripes') {
-            ctx.fillStyle = 'rgba(15, 23, 42, 0.055)';
-            for (let sx = Math.floor(left / 20) * 20; sx < left + width; sx += 20) {
-              ctx.fillRect(sx, top, 8, height);
+            targetCtx.fillStyle = 'rgba(15, 23, 42, 0.055)';
+            for (let sx = Math.floor(left / 20) * 20; sx < right; sx += 20) {
+              const x0 = sx < left ? left : sx;
+              const x1 = sx + 8 > right ? right : sx + 8;
+              if (x1 > x0) targetCtx.fillRect(x0, top, x1 - x0, height);
             }
           } else if (pat === 'wood_paneling') {
-            ctx.strokeStyle = 'rgba(120, 53, 15, 0.14)';
-            ctx.lineWidth = 1.6;
-            for (let sx = Math.floor(left / 22) * 22; sx < left + width; sx += 22) {
-              ctx.beginPath();
-              ctx.moveTo(sx, top);
-              ctx.lineTo(sx, top + height);
-              ctx.stroke();
+            targetCtx.strokeStyle = 'rgba(120, 53, 15, 0.14)';
+            targetCtx.lineWidth = 1.6;
+            targetCtx.beginPath();
+            for (let sx = Math.ceil(left / 22) * 22; sx < right; sx += 22) {
+              targetCtx.moveTo(sx, top);
+              targetCtx.lineTo(sx, bottom);
             }
-            ctx.fillStyle = 'rgba(120, 53, 15, 0.1)';
-            ctx.fillRect(left, top + height * 0.68, width, height * 0.32);
+            targetCtx.stroke();
+            targetCtx.fillStyle = 'rgba(120, 53, 15, 0.1)';
+            targetCtx.fillRect(left, top + height * 0.68, width, height * 0.32);
           } else if (pat === 'polka') {
-            ctx.fillStyle = 'rgba(236, 72, 153, 0.13)';
-            for (let py = Math.floor(top / 24) * 24 + 10; py < top + height; py += 24) {
-              for (let px = Math.floor(left / 24) * 24 + 10; px < left + width; px += 24) {
-                ctx.beginPath();
-                ctx.arc(px, py, 3.6, 0, Math.PI * 2);
-                ctx.fill();
+            targetCtx.fillStyle = 'rgba(236, 72, 153, 0.13)';
+            targetCtx.beginPath();
+            for (let py = Math.floor(top / 24) * 24 + 10; py < bottom - 4; py += 24) {
+              if (py < top + 4) continue;
+              for (let px = Math.floor(left / 24) * 24 + 10; px < right - 4; px += 24) {
+                if (px < left + 4) continue;
+                targetCtx.moveTo(px + 3.6, py);
+                targetCtx.arc(px, py, 3.6, 0, Math.PI * 2);
               }
             }
+            targetCtx.fill();
           } else if (pat === 'grid_tile') {
-            ctx.strokeStyle = 'rgba(14, 116, 144, 0.14)';
-            ctx.lineWidth = 1.2;
-            for (let gx = Math.floor(left / 24) * 24; gx < left + width; gx += 24) {
-              ctx.beginPath();
-              ctx.moveTo(gx, top);
-              ctx.lineTo(gx, top + height);
-              ctx.stroke();
+            targetCtx.strokeStyle = 'rgba(14, 116, 144, 0.14)';
+            targetCtx.lineWidth = 1.2;
+            targetCtx.beginPath();
+            for (let gx = Math.ceil(left / 24) * 24; gx < right; gx += 24) {
+              targetCtx.moveTo(gx, top);
+              targetCtx.lineTo(gx, bottom);
             }
-            for (let gy = Math.floor(top / 24) * 24; gy < top + height; gy += 24) {
-              ctx.beginPath();
-              ctx.moveTo(left, gy);
-              ctx.lineTo(left + width, gy);
-              ctx.stroke();
+            for (let gy = Math.ceil(top / 24) * 24; gy < bottom; gy += 24) {
+              targetCtx.moveTo(left, gy);
+              targetCtx.lineTo(right, gy);
             }
+            targetCtx.stroke();
           } else if (pat === 'brick_interior') {
-            ctx.strokeStyle = 'rgba(71, 85, 105, 0.14)';
-            ctx.lineWidth = 1.2;
+            targetCtx.strokeStyle = 'rgba(71, 85, 105, 0.14)';
+            targetCtx.lineWidth = 1.2;
+            targetCtx.beginPath();
             let row = 0;
-            for (let by = Math.floor(top / 16) * 16; by < top + height; by += 16) {
-              ctx.beginPath();
-              ctx.moveTo(left, by);
-              ctx.lineTo(left + width, by);
-              ctx.stroke();
+            for (let by = Math.ceil(top / 16) * 16; by < bottom; by += 16) {
+              targetCtx.moveTo(left, by);
+              targetCtx.lineTo(right, by);
               const off = (row++ % 2) * 16;
-              for (let bx = Math.floor(left / 32) * 32 + off; bx < left + width; bx += 32) {
-                ctx.beginPath();
-                ctx.moveTo(bx, by);
-                ctx.lineTo(bx, by + 16);
-                ctx.stroke();
+              const yEnd = by + 16 > bottom ? bottom : by + 16;
+              for (let bx = Math.ceil((left - off) / 32) * 32 + off; bx < right; bx += 32) {
+                if (bx <= left) continue;
+                targetCtx.moveTo(bx, by);
+                targetCtx.lineTo(bx, yEnd);
               }
             }
+            targetCtx.stroke();
           } else if (pat === 'starry') {
-            ctx.fillStyle = 'rgba(124, 58, 237, 0.18)';
-            for (let py = Math.floor(top / 28) * 28 + 12; py < top + height; py += 28) {
-              for (let px = Math.floor(left / 30) * 30 + ((py / 28) % 2) * 14; px < left + width; px += 30) {
-                ctx.beginPath();
-                ctx.moveTo(px, py - 4);
-                ctx.lineTo(px + 3, py);
-                ctx.lineTo(px, py + 4);
-                ctx.lineTo(px - 3, py);
-                ctx.closePath();
-                ctx.fill();
+            targetCtx.fillStyle = 'rgba(124, 58, 237, 0.18)';
+            targetCtx.beginPath();
+            for (let py = Math.floor(top / 28) * 28 + 12; py < bottom - 4; py += 28) {
+              if (py < top + 4) continue;
+              const rowShift = ((Math.round((py - 12) / 28) & 1) === 1 ? 14 : 0);
+              for (let px = Math.floor(left / 30) * 30 + rowShift; px < right - 4; px += 30) {
+                if (px < left + 4) continue;
+                targetCtx.moveTo(px, py - 4);
+                targetCtx.lineTo(px + 3, py);
+                targetCtx.lineTo(px, py + 4);
+                targetCtx.lineTo(px - 3, py);
+                targetCtx.closePath();
               }
             }
+            targetCtx.fill();
           } else if (pat === 'chevron') {
-            ctx.strokeStyle = 'rgba(180, 83, 9, 0.16)';
-            ctx.lineWidth = 1.6;
-            for (let cy = Math.floor(top / 22) * 22 + 8; cy < top + height; cy += 22) {
-              ctx.beginPath();
-              for (let cx = Math.floor(left / 24) * 24; cx < left + width + 24; cx += 24) {
-                ctx.moveTo(cx, cy + 5);
-                ctx.lineTo(cx + 12, cy - 5);
-                ctx.lineTo(cx + 24, cy + 5);
+            targetCtx.strokeStyle = 'rgba(180, 83, 9, 0.16)';
+            targetCtx.lineWidth = 1.6;
+            targetCtx.beginPath();
+            for (let cy = Math.floor(top / 22) * 22 + 8; cy < bottom - 5; cy += 22) {
+              if (cy < top + 5) continue;
+              for (let cx = Math.floor(left / 24) * 24; cx + 24 <= right; cx += 24) {
+                if (cx < left) continue;
+                targetCtx.moveTo(cx, cy + 5);
+                targetCtx.lineTo(cx + 12, cy - 5);
+                targetCtx.lineTo(cx + 24, cy + 5);
               }
-              ctx.stroke();
             }
+            targetCtx.stroke();
           }
         }
 
-        // 3D Dollhouse Cutaway Interior Ambient Occlusion & Baseboard Trim
-        const aoGrad = ctx.createLinearGradient(0, top, 0, top + Math.min(28, height * 0.32));
-        aoGrad.addColorStop(0, 'rgba(15, 23, 42, 0.24)');
-        aoGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-        ctx.fillStyle = aoGrad;
-        ctx.fillRect(left, top, width, Math.min(28, height * 0.32));
+        // 3D Dollhouse Cutaway Interior Ambient Occlusion (2 fast flat bands — ZERO per-room createLinearGradient!)
+        const aoH = Math.min(28, height * 0.32);
+        targetCtx.fillStyle = 'rgba(15, 23, 42, 0.17)';
+        targetCtx.fillRect(left, top, width, aoH * 0.45);
+        targetCtx.fillStyle = 'rgba(15, 23, 42, 0.08)';
+        targetCtx.fillRect(left, top + aoH * 0.45, width, aoH * 0.55);
 
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.11)';
-        ctx.fillRect(left, top, 7, height);
-        ctx.fillRect(left + width - 7, top, 7, height);
-        ctx.fillRect(left, top + height - 8, width, 8);
+        targetCtx.fillStyle = 'rgba(15, 23, 42, 0.11)';
+        targetCtx.fillRect(left, top, 7, height);
+        targetCtx.fillRect(right - 7, top, 7, height);
+        targetCtx.fillRect(left, bottom - 8, width, 8);
 
         // Style-matched architectural interior vaulting, arches & knee-braces!
         if (width >= 58 && height >= 54) {
           const cx = left + width * 0.5;
           if (isGothicArch) {
-            // Pointed stone Gothic ceiling vault ribs & spandrel shadows
-            ctx.fillStyle = 'rgba(30, 41, 59, 0.14)';
-            ctx.beginPath();
-            ctx.moveTo(left, top);
-            ctx.lineTo(left + width, top);
-            ctx.lineTo(left + width, top + 28);
-            ctx.quadraticCurveTo(left + width * 0.72, top + 4, cx, top + 2);
-            ctx.quadraticCurveTo(left + width * 0.28, top + 4, left, top + 28);
-            ctx.closePath();
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(51, 65, 85, 0.32)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(left + 4, top + 28);
-            ctx.quadraticCurveTo(left + width * 0.28, top + 4, cx, top + 3);
-            ctx.quadraticCurveTo(left + width * 0.72, top + 4, left + width - 4, top + 28);
-            ctx.stroke();
+            targetCtx.fillStyle = 'rgba(30, 41, 59, 0.14)';
+            targetCtx.beginPath();
+            targetCtx.moveTo(left, top);
+            targetCtx.lineTo(right, top);
+            targetCtx.lineTo(right, top + 28);
+            targetCtx.quadraticCurveTo(left + width * 0.72, top + 4, cx, top + 2);
+            targetCtx.quadraticCurveTo(left + width * 0.28, top + 4, left, top + 28);
+            targetCtx.closePath();
+            targetCtx.fill();
+            targetCtx.strokeStyle = 'rgba(51, 65, 85, 0.32)';
+            targetCtx.lineWidth = 2;
+            targetCtx.beginPath();
+            targetCtx.moveTo(left + 4, top + 28);
+            targetCtx.quadraticCurveTo(left + width * 0.28, top + 4, cx, top + 3);
+            targetCtx.quadraticCurveTo(left + width * 0.72, top + 4, right - 4, top + 28);
+            targetCtx.stroke();
           } else if (isClassicalArch) {
-            // Graceful classical semicircular vaulted arch & gilded crown trim
             const archDrop = Math.min(26, height * 0.26);
-            ctx.fillStyle = 'rgba(120, 53, 15, 0.1)';
-            ctx.beginPath();
-            ctx.moveTo(left, top);
-            ctx.lineTo(left + width, top);
-            ctx.lineTo(left + width, top + archDrop);
-            ctx.quadraticCurveTo(cx, top - 4, left, top + archDrop);
-            ctx.closePath();
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(217, 119, 6, 0.32)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(left + 4, top + archDrop);
-            ctx.quadraticCurveTo(cx, top - 3, left + width - 4, top + archDrop);
-            ctx.stroke();
+            targetCtx.fillStyle = 'rgba(120, 53, 15, 0.1)';
+            targetCtx.beginPath();
+            targetCtx.moveTo(left, top);
+            targetCtx.lineTo(right, top);
+            targetCtx.lineTo(right, top + archDrop);
+            targetCtx.quadraticCurveTo(cx, top - 4, left, top + archDrop);
+            targetCtx.closePath();
+            targetCtx.fill();
+            targetCtx.strokeStyle = 'rgba(217, 119, 6, 0.32)';
+            targetCtx.lineWidth = 2;
+            targetCtx.beginPath();
+            targetCtx.moveTo(left + 4, top + archDrop);
+            targetCtx.quadraticCurveTo(cx, top - 3, right - 4, top + archDrop);
+            targetCtx.stroke();
           } else if (isDecoArch) {
-            // Stepped Art-Deco gilded corner transom brackets
-            ctx.strokeStyle = 'rgba(217, 119, 6, 0.36)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(left + 4, top + 22);
-            ctx.lineTo(left + 12, top + 22);
-            ctx.lineTo(left + 12, top + 12);
-            ctx.lineTo(left + 24, top + 12);
-            ctx.lineTo(left + 24, top + 4);
-            ctx.moveTo(left + width - 4, top + 22);
-            ctx.lineTo(left + width - 12, top + 22);
-            ctx.lineTo(left + width - 12, top + 12);
-            ctx.lineTo(left + width - 24, top + 12);
-            ctx.lineTo(left + width - 24, top + 4);
-            ctx.stroke();
+            targetCtx.strokeStyle = 'rgba(217, 119, 6, 0.36)';
+            targetCtx.lineWidth = 2;
+            targetCtx.beginPath();
+            targetCtx.moveTo(left + 4, top + 22);
+            targetCtx.lineTo(left + 12, top + 22);
+            targetCtx.lineTo(left + 12, top + 12);
+            targetCtx.lineTo(left + 24, top + 12);
+            targetCtx.lineTo(left + 24, top + 4);
+            targetCtx.moveTo(right - 4, top + 22);
+            targetCtx.lineTo(right - 12, top + 22);
+            targetCtx.lineTo(right - 12, top + 12);
+            targetCtx.lineTo(right - 24, top + 12);
+            targetCtx.lineTo(right - 24, top + 4);
+            targetCtx.stroke();
           } else if (isTimberArch) {
-            // Diagonal carved oak knee-braces supporting overhead beams
-            ctx.strokeStyle = 'rgba(92, 52, 21, 0.36)';
-            ctx.lineWidth = 3.5;
-            ctx.beginPath();
-            ctx.moveTo(left + 4, top + 24);
-            ctx.lineTo(left + 24, top + 4);
-            ctx.moveTo(left + width - 4, top + 24);
-            ctx.lineTo(left + width - 24, top + 4);
-            ctx.stroke();
+            targetCtx.strokeStyle = 'rgba(92, 52, 21, 0.36)';
+            targetCtx.lineWidth = 3.5;
+            targetCtx.beginPath();
+            targetCtx.moveTo(left + 4, top + 24);
+            targetCtx.lineTo(left + 24, top + 4);
+            targetCtx.moveTo(right - 4, top + 24);
+            targetCtx.lineTo(right - 24, top + 4);
+            targetCtx.stroke();
           }
 
           // Deterministic interior storytelling details (arched backdrop windows, staircases, chandeliers, paintings)
-          const bayHash = Math.abs(Math.imul(Math.round(left / 24) + 17, 73856093) ^ Math.imul(Math.round(top / 24) + 31, 19349663));
+          const bayHash = Math.abs(
+            Math.imul(Math.round(left / 24) + 17, 73856093) ^ Math.imul(Math.round(top / 24) + 31, 19349663)
+          );
           const featureSlot = bayHash % 5;
           if (width >= 76 && height >= 68) {
             if (featureSlot === 0 || featureSlot === 3) {
-              // Glowing arched interior backdrop window with crisp mullions!
               const winW = Math.min(34, width * 0.32);
               const winH = Math.min(44, height * 0.46);
               const wy = top + height * 0.22;
-              ctx.fillStyle = h.mapId === 'grand_cathedral' ? 'rgba(147, 197, 253, 0.36)' : 'rgba(254, 243, 199, 0.44)';
-              ctx.strokeStyle = 'rgba(51, 65, 85, 0.34)';
-              ctx.lineWidth = 1.8;
-              ctx.beginPath();
-              ctx.moveTo(cx - winW * 0.5, wy + winH);
-              ctx.lineTo(cx - winW * 0.5, wy + winW * 0.45);
-              ctx.arc(cx, wy + winW * 0.45, winW * 0.5, Math.PI, 0);
-              ctx.lineTo(cx + winW * 0.5, wy + winH);
-              ctx.closePath();
-              ctx.fill();
-              ctx.stroke();
-              // Window crossbars
-              ctx.beginPath();
-              ctx.moveTo(cx, wy + 2);
-              ctx.lineTo(cx, wy + winH);
-              ctx.moveTo(cx - winW * 0.5, wy + winH * 0.56);
-              ctx.lineTo(cx + winW * 0.5, wy + winH * 0.56);
-              ctx.stroke();
+              targetCtx.fillStyle =
+                h.mapId === 'grand_cathedral' ? 'rgba(147, 197, 253, 0.36)' : 'rgba(254, 243, 199, 0.44)';
+              targetCtx.strokeStyle = 'rgba(51, 65, 85, 0.34)';
+              targetCtx.lineWidth = 1.8;
+              targetCtx.beginPath();
+              targetCtx.moveTo(cx - winW * 0.5, wy + winH);
+              targetCtx.lineTo(cx - winW * 0.5, wy + winW * 0.45);
+              targetCtx.arc(cx, wy + winW * 0.45, winW * 0.5, Math.PI, 0);
+              targetCtx.lineTo(cx + winW * 0.5, wy + winH);
+              targetCtx.closePath();
+              targetCtx.fill();
+              targetCtx.stroke();
+              targetCtx.beginPath();
+              targetCtx.moveTo(cx, wy + 2);
+              targetCtx.lineTo(cx, wy + winH);
+              targetCtx.moveTo(cx - winW * 0.5, wy + winH * 0.56);
+              targetCtx.lineTo(cx + winW * 0.5, wy + winH * 0.56);
+              targetCtx.stroke();
             } else if (featureSlot === 1 && width >= 92) {
-              // Sweeping diagonal interior staircase with banister handrail!
               const flipS = (bayHash & 8) === 0 ? 1 : -1;
-              const x0 = flipS > 0 ? left + 14 : left + width - 14;
-              const x1 = flipS > 0 ? left + width - 14 : left + 14;
-              const y0 = top + height - 6;
+              const x0 = flipS > 0 ? left + 14 : right - 14;
+              const x1 = flipS > 0 ? right - 14 : left + 14;
+              const y0 = bottom - 6;
               const y1 = top + 14;
-              ctx.strokeStyle = 'rgba(71, 52, 36, 0.28)';
-              ctx.lineWidth = 3.2;
-              ctx.beginPath();
-              ctx.moveTo(x0, y0);
-              ctx.lineTo(x1, y1);
-              // Parallel banister handrail
-              ctx.moveTo(x0, y0 - 14);
-              ctx.lineTo(x1, y1 - 14);
-              ctx.stroke();
-              ctx.lineWidth = 1.4;
+              targetCtx.strokeStyle = 'rgba(71, 52, 36, 0.28)';
+              targetCtx.lineWidth = 3.2;
+              targetCtx.beginPath();
+              targetCtx.moveTo(x0, y0);
+              targetCtx.lineTo(x1, y1);
+              targetCtx.moveTo(x0, y0 - 14);
+              targetCtx.lineTo(x1, y1 - 14);
+              targetCtx.stroke();
+              targetCtx.lineWidth = 1.4;
+              targetCtx.beginPath();
               const steps = 6;
               for (let s = 1; s < steps; s++) {
                 const t = s / steps;
                 const sx = x0 + (x1 - x0) * t;
                 const sy = y0 + (y1 - y0) * t;
-                ctx.beginPath();
-                ctx.moveTo(sx, sy);
-                ctx.lineTo(sx, sy - 14);
-                ctx.stroke();
+                targetCtx.moveTo(sx, sy);
+                targetCtx.lineTo(sx, sy - 14);
               }
+              targetCtx.stroke();
             } else if (featureSlot === 2) {
-              // Ceiling-hung brass chandelier / pendant lantern with warm ambient glow!
               const drop = Math.min(24, height * 0.24);
-              ctx.fillStyle = 'rgba(253, 224, 71, 0.22)';
-              ctx.beginPath();
-              ctx.arc(cx, top + drop + 4, 22, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.strokeStyle = 'rgba(120, 53, 15, 0.45)';
-              ctx.lineWidth = 1.8;
-              ctx.beginPath();
-              ctx.moveTo(cx, top);
-              ctx.lineTo(cx, top + drop);
-              ctx.moveTo(cx - 13, top + drop);
-              ctx.quadraticCurveTo(cx, top + drop + 6, cx + 13, top + drop);
-              ctx.stroke();
-              ctx.fillStyle = 'rgba(254, 240, 138, 0.85)';
-              ctx.beginPath();
-              ctx.arc(cx - 12, top + drop - 2, 2.5, 0, Math.PI * 2);
-              ctx.arc(cx, top + drop - 1, 2.8, 0, Math.PI * 2);
-              ctx.arc(cx + 12, top + drop - 2, 2.5, 0, Math.PI * 2);
-              ctx.fill();
+              targetCtx.fillStyle = 'rgba(253, 224, 71, 0.22)';
+              targetCtx.beginPath();
+              targetCtx.arc(cx, top + drop + 4, 22, 0, Math.PI * 2);
+              targetCtx.fill();
+              targetCtx.strokeStyle = 'rgba(120, 53, 15, 0.45)';
+              targetCtx.lineWidth = 1.8;
+              targetCtx.beginPath();
+              targetCtx.moveTo(cx, top);
+              targetCtx.lineTo(cx, top + drop);
+              targetCtx.moveTo(cx - 13, top + drop);
+              targetCtx.quadraticCurveTo(cx, top + drop + 6, cx + 13, top + drop);
+              targetCtx.stroke();
+              targetCtx.fillStyle = 'rgba(254, 240, 138, 0.85)';
+              targetCtx.beginPath();
+              targetCtx.arc(cx - 12, top + drop - 2, 2.5, 0, Math.PI * 2);
+              targetCtx.moveTo(cx + 2.8, top + drop - 1);
+              targetCtx.arc(cx, top + drop - 1, 2.8, 0, Math.PI * 2);
+              targetCtx.moveTo(cx + 14.5, top + drop - 2);
+              targetCtx.arc(cx + 12, top + drop - 2, 2.5, 0, Math.PI * 2);
+              targetCtx.fill();
             } else if (featureSlot === 4) {
-              // Framed gallery artwork hanging on interior wall!
               const fw = Math.min(34, width * 0.34);
               const fh = Math.min(24, height * 0.26);
               const fy = top + height * 0.3;
-              ctx.fillStyle = 'rgba(180, 83, 9, 0.25)';
-              ctx.strokeStyle = 'rgba(120, 53, 15, 0.38)';
-              ctx.lineWidth = 2;
-              ctx.fillRect(cx - fw * 0.5, fy, fw, fh);
-              ctx.strokeRect(cx - fw * 0.5, fy, fw, fh);
-              ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
-              ctx.fillRect(cx - fw * 0.5 + 3, fy + 3, fw - 6, fh - 6);
+              targetCtx.fillStyle = 'rgba(180, 83, 9, 0.25)';
+              targetCtx.strokeStyle = 'rgba(120, 53, 15, 0.38)';
+              targetCtx.lineWidth = 2;
+              targetCtx.fillRect(cx - fw * 0.5, fy, fw, fh);
+              targetCtx.strokeRect(cx - fw * 0.5, fy, fw, fh);
+              targetCtx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+              targetCtx.fillRect(cx - fw * 0.5 + 3, fy + 3, fw - 6, fh - 6);
             }
           }
         }
-        ctx.restore();
       };
 
+      let spansToDraw: Array<{ left: number; top: number; width: number; height: number }>;
+      let effectiveVersion = structureVersion ?? 0;
       if (liveTeamBlocks) {
-        let visibleSpans: VisibleWallpaperSpan[];
         if (structureVersion !== undefined) {
           const cached = this.wallpaperSpanCache.get(cachePrefix);
-          if (cached && cached.version === structureVersion) {
-            visibleSpans = cached.spans;
+          if (cached && (cached.version === structureVersion || nowSec - cached.lastComputedSec < 0.1)) {
+            spansToDraw = cached.spans;
+            effectiveVersion = cached.version;
           } else {
-            visibleSpans = computeSupportedWallpaperSpans(rects, h.x, GROUND_Y, liveTeamBlocks);
-            this.wallpaperSpanCache.set(cachePrefix, { version: structureVersion, spans: visibleSpans });
+            const fresh = computeSupportedWallpaperSpans(rects, h.x, GROUND_Y, liveTeamBlocks);
+            this.wallpaperSpanCache.set(cachePrefix, {
+              version: structureVersion,
+              lastComputedSec: nowSec,
+              spans: fresh,
+            });
+            spansToDraw = fresh;
+            effectiveVersion = structureVersion;
           }
         } else {
-          visibleSpans = computeSupportedWallpaperSpans(rects, h.x, GROUND_Y, liveTeamBlocks);
-        }
-        for (const span of visibleSpans) {
-          drawPatternedWallpaperRect(span.left, span.top, span.width, span.height);
+          spansToDraw = computeSupportedWallpaperSpans(rects, h.x, GROUND_Y, liveTeamBlocks);
         }
       } else {
-        for (const r of rects) {
-          drawPatternedWallpaperRect(r.x - r.w / 2, r.y, r.w, r.h);
+        spansToDraw = rects.map((r) => ({ left: r.x - r.w / 2, top: r.y, width: r.w, height: r.h }));
+      }
+
+      // Offscreen per-house cached wallpaper bitmap in browser (turns 17,025 calls/frame -> 1 drawImage()!)
+      let drewFromOffscreen = false;
+      if (showSign && spansToDraw.length > 0 && typeof document !== 'undefined' && typeof ctx.drawImage === 'function') {
+        let bm = this.wallpaperBitmapCache.get(cachePrefix);
+        const needsBake = !bm || (bm.version !== effectiveVersion && nowSec - bm.lastBakeSec >= 0.1);
+        if (needsBake) {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (let i = 0; i < spansToDraw.length; i++) {
+            const sp = spansToDraw[i];
+            if (sp.left < minX) minX = sp.left;
+            if (sp.top < minY) minY = sp.top;
+            if (sp.left + sp.width > maxX) maxX = sp.left + sp.width;
+            if (sp.top + sp.height > maxY) maxY = sp.top + sp.height;
+          }
+          const pad = 6;
+          minX = Math.floor(minX - pad);
+          minY = Math.floor(minY - pad);
+          const bw = Math.max(1, Math.ceil(maxX + pad - minX));
+          const bh = Math.max(1, Math.ceil(maxY + pad - minY));
+          const scale = Math.min(1, Math.max(0.5, 1600 / Math.max(bw, bh)));
+          const pxW = Math.max(1, Math.ceil(bw * scale));
+          const pxH = Math.max(1, Math.ceil(bh * scale));
+
+          const offCanvas = bm ? bm.canvas : document.createElement('canvas');
+          if (offCanvas.width !== pxW || offCanvas.height !== pxH) {
+            offCanvas.width = pxW;
+            offCanvas.height = pxH;
+          }
+          const offCtx = offCanvas.getContext('2d');
+          if (offCtx) {
+            offCtx.setTransform(scale, 0, 0, scale, -minX * scale, -minY * scale);
+            offCtx.clearRect(minX, minY, bw, bh);
+            for (let i = 0; i < spansToDraw.length; i++) {
+              const sp = spansToDraw[i];
+              drawPatternedWallpaperRect(offCtx, sp.left, sp.top, sp.width, sp.height, true);
+            }
+            bm = {
+              version: effectiveVersion,
+              lastBakeSec: nowSec,
+              canvas: offCanvas,
+              minX,
+              minY,
+              w: bw,
+              h: bh,
+              scale,
+            };
+            this.wallpaperBitmapCache.set(cachePrefix, bm);
+          }
+        }
+        if (bm) {
+          ctx.drawImage(bm.canvas, bm.minX, bm.minY, bm.w, bm.h);
+          drewFromOffscreen = true;
+        }
+      }
+
+      if (!drewFromOffscreen) {
+        // Direct batched fallback (Node tests / thumbnails / empty): frustum-culled + micro-pattern LOD!
+        const includeMicro = !showSign || this.camera.zoom >= 0.35;
+        const vb = this.viewBounds;
+        for (let i = 0; i < spansToDraw.length; i++) {
+          const sp = spansToDraw[i];
+          if (showSign) {
+            const wx0 = houseX + sp.left;
+            const wy0 = GROUND_Y + sp.top;
+            if (wx0 + sp.width < vb.minX || wx0 > vb.maxX || wy0 + sp.height < vb.minY || wy0 > vb.maxY) {
+              continue;
+            }
+          }
+          drawPatternedWallpaperRect(ctx, sp.left, sp.top, sp.width, sp.height, includeMicro);
         }
       }
 
@@ -4163,6 +4304,18 @@ export class GameRenderer {
     const hw = blk.w / 2;
     const hh = blk.h / 2;
     const style = blk.style ?? 'standard';
+    const useFastRect = Math.min(blk.w, blk.h) * this.camera.zoom < 10;
+    const fillStrokeBlockRect = (radius: number) => {
+      if (useFastRect) {
+        ctx.fillRect(-hw, -hh, blk.w, blk.h);
+        ctx.strokeRect(-hw, -hh, blk.w, blk.h);
+      } else {
+        ctx.beginPath();
+        ctx.roundRect(-hw, -hh, blk.w, blk.h, radius);
+        ctx.fill();
+        ctx.stroke();
+      }
+    };
 
     ctx.save();
     ctx.translate(blk.x, blk.y);
@@ -4213,21 +4366,22 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Golden imperial trim & ceramic roof tile ribs
+      // Golden imperial trim & ceramic roof tile ribs (batched into 1 path!)
       ctx.fillStyle = '#facc15';
       ctx.fillRect(-hw + 4, hh - 5, blk.w - 8, 4);
       ctx.strokeStyle = 'rgba(254, 240, 138, 0.32)';
       ctx.lineWidth = 1.6;
+      ctx.beginPath();
       for (let rx = -hw + 18; rx < hw - 14; rx += 22) {
-        ctx.beginPath();
         ctx.moveTo(rx, -hh + 2);
         ctx.lineTo(rx, hh - 5);
-        ctx.stroke();
       }
+      ctx.stroke();
       // Golden upturned corner finials
       ctx.fillStyle = '#facc15';
       ctx.beginPath();
       ctx.arc(-hw - 10, -hh - 5, 4, 0, Math.PI * 2);
+      ctx.moveTo(hw + 14, -hh - 5);
       ctx.arc(hw + 10, -hh - 5, 4, 0, Math.PI * 2);
       ctx.fill();
     } else if (style === 'hull') {
@@ -4235,26 +4389,23 @@ export class GameRenderer {
       ctx.fillStyle = blk.material === 'brick' ? '#5c2d16' : '#783c1c';
       ctx.strokeStyle = '#241007';
       ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(3);
 
-      // Plank seams
+      // Plank seams (batched into 1 path!)
       ctx.strokeStyle = 'rgba(20, 8, 2, 0.42)';
       ctx.lineWidth = 1.5;
+      ctx.beginPath();
       if (blk.w > blk.h) {
-        ctx.beginPath();
         ctx.moveTo(-hw + 4, 0);
         ctx.lineTo(hw - 4, 0);
-        ctx.stroke();
       } else {
         for (let py = -hh + 24; py < hh - 10; py += 24) {
-          ctx.beginPath();
           ctx.moveTo(-hw + 3, py);
           ctx.lineTo(hw - 3, py);
-          ctx.stroke();
         }
+      }
+      ctx.stroke();
+      if (blk.w <= blk.h) {
         // Gleaming brass ship porthole on tall hull walls!
         if (blk.h >= 90 && blk.w >= 26) {
           ctx.fillStyle = '#0f172a';
@@ -4274,6 +4425,7 @@ export class GameRenderer {
       ctx.fillStyle = '#facc15';
       ctx.beginPath();
       ctx.arc(-hw + 6, -hh + 6, 2, 0, Math.PI * 2);
+      ctx.moveTo(hw - 4, hh - 6);
       ctx.arc(hw - 6, hh - 6, 2, 0, Math.PI * 2);
       ctx.fill();
     } else if (style === 'bark') {
@@ -4281,10 +4433,7 @@ export class GameRenderer {
       ctx.fillStyle = '#6b4226';
       ctx.strokeStyle = '#331c0d';
       ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 5);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(5);
 
       // Wavy organic bark grain
       ctx.strokeStyle = 'rgba(42, 22, 8, 0.5)';
@@ -4307,10 +4456,7 @@ export class GameRenderer {
       ctx.fillStyle = blk.material === 'roof' ? '#94a3b8' : '#cbd5e1';
       ctx.strokeStyle = '#475569';
       ctx.lineWidth = 2.1;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(3);
 
       // Light trim highlight
       ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
@@ -4329,10 +4475,7 @@ export class GameRenderer {
       ctx.fillStyle = '#312e81';
       ctx.strokeStyle = '#1e1b4b';
       ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(3);
 
       const panes = Math.max(3, Math.floor(blk.h / 24));
       const paneH = (blk.h - 8) / panes;
@@ -4354,33 +4497,28 @@ export class GameRenderer {
       ctx.fillStyle = blk.material === 'wood' ? '#78716c' : '#8c867e';
       ctx.strokeStyle = '#292524';
       ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(3);
 
       // Light chiseled stone top bevel
       ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
       ctx.fillRect(-hw + 3, -hh + 2, blk.w - 6, 4);
 
-      // Coursed ashlar mortar joints
+      // Coursed ashlar mortar joints (batched into 1 path!)
       ctx.strokeStyle = 'rgba(41, 37, 36, 0.35)';
       ctx.lineWidth = 1.5;
+      ctx.beginPath();
       if (blk.w > blk.h) {
         for (let sx = -hw + 26; sx < hw - 14; sx += 28) {
-          ctx.beginPath();
           ctx.moveTo(sx, -hh + 2);
           ctx.lineTo(sx, hh - 2);
-          ctx.stroke();
         }
       } else {
         for (let sy = -hh + 20; sy < hh - 8; sy += 20) {
-          ctx.beginPath();
           ctx.moveTo(-hw + 2, sy);
           ctx.lineTo(hw - 2, sy);
-          ctx.stroke();
         }
       }
+      ctx.stroke();
     } else if (style === 'awning') {
       // Cheerful striped neighborhood café porch awning with scalloped valance!
       const stripeA = blk.team === 'left' ? '#dc2626' : '#2563eb';
@@ -4412,15 +4550,15 @@ export class GameRenderer {
         ctx.roundRect(-hw, -hh, blk.w, blk.h, 4);
         ctx.fill();
         ctx.stroke();
-        // Scalloped slate shingle lines
+        // Scalloped slate shingle lines (batched into 1 path!)
         ctx.strokeStyle = 'rgba(226, 232, 240, 0.24)';
         ctx.lineWidth = 1.6;
+        ctx.beginPath();
         for (let sx = -hw + 18; sx < hw - 10; sx += 20) {
-          ctx.beginPath();
           ctx.moveTo(sx, -hh + 3);
           ctx.lineTo(sx, hh - 3);
-          ctx.stroke();
         }
+        ctx.stroke();
       } else {
         ctx.fillStyle = blk.w > blk.h ? '#52341c' : '#f4ead2';
         ctx.strokeStyle = '#2d1a0d';
@@ -4546,55 +4684,49 @@ export class GameRenderer {
         ctx.fillStyle = '#2d7a6d';
         ctx.strokeStyle = '#133a33';
         ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
-        ctx.fill();
-        ctx.stroke();
-        // Patina copper standing-seam ridges
+        fillStrokeBlockRect(3);
+        // Patina copper standing-seam ridges (batched into 1 path!)
         ctx.fillStyle = 'rgba(153, 246, 228, 0.28)';
         ctx.fillRect(-hw + 4, -hh + 3, blk.w - 8, 5);
         ctx.strokeStyle = 'rgba(19, 58, 51, 0.38)';
         ctx.lineWidth = 1.6;
+        ctx.beginPath();
         for (let cx = -hw + 22; cx < hw - 14; cx += 24) {
-          ctx.beginPath();
           ctx.moveTo(cx, -hh + 2);
           ctx.lineTo(cx, hh - 2);
-          ctx.stroke();
         }
+        ctx.stroke();
       } else if (blk.w > blk.h) {
         // Dark wrought-iron industrial I-beam girder
         ctx.fillStyle = '#3f4b5b';
         ctx.strokeStyle = '#111827';
         ctx.lineWidth = 2.3;
-        ctx.beginPath();
-        ctx.roundRect(-hw, -hh, blk.w, blk.h, 2);
-        ctx.fill();
-        ctx.stroke();
+        fillStrokeBlockRect(2);
         ctx.fillStyle = '#27303d';
         ctx.fillRect(-hw + 4, -hh + 5, blk.w - 8, blk.h - 10);
+        // Batched girder rivets (1 path + 1 fill!)
         ctx.fillStyle = '#94a3b8';
+        ctx.beginPath();
         for (let rx = -hw + 14; rx < hw - 10; rx += 26) {
-          ctx.beginPath();
+          ctx.moveTo(rx + 2.2, 0);
           ctx.arc(rx, 0, 2.2, 0, Math.PI * 2);
-          ctx.fill();
         }
+        ctx.fill();
       } else {
         // Deep warehouse red-brick / charcoal-brick pier
         ctx.fillStyle = blk.team === 'left' ? '#9a3b2e' : '#584b68';
         ctx.strokeStyle = '#241414';
         ctx.lineWidth = 2.3;
-        ctx.beginPath();
-        ctx.roundRect(-hw, -hh, blk.w, blk.h, 2);
-        ctx.fill();
-        ctx.stroke();
+        fillStrokeBlockRect(2);
+        // Batched mortar lines (1 path + 1 stroke!)
         ctx.strokeStyle = 'rgba(255, 240, 225, 0.24)';
         ctx.lineWidth = 1.4;
+        ctx.beginPath();
         for (let by = -hh + 12; by < hh - 4; by += 12) {
-          ctx.beginPath();
           ctx.moveTo(-hw + 2, by);
           ctx.lineTo(hw - 2, by);
-          ctx.stroke();
         }
+        ctx.stroke();
         // Iron lintel cap bands
         ctx.fillStyle = '#334155';
         ctx.fillRect(-hw + 1, -hh + 1, blk.w - 2, 6);
@@ -4639,19 +4771,28 @@ export class GameRenderer {
         ctx.beginPath();
         ctx.roundRect(-hw, -hh, blk.w, blk.h, 4);
         ctx.fill();
-        ctx.save();
+        // Candy-cane diagonal stripes clamped cleanly inside pillar (0 ctx.clip()!)
+        ctx.fillStyle = blk.team === 'left' ? '#e11d48' : '#0284c7';
+        const stripeHalfH = 3.5;
+        const innerL = -hw + 1.2;
+        const innerR = hw - 1.2;
+        const innerT = -hh + 1.2;
+        const innerB = hh - 1.2;
+        const dySlope = (innerR - innerL) * 0.9;
         ctx.beginPath();
-        ctx.roundRect(-hw + 1, -hh + 1, blk.w - 2, blk.h - 2, 3);
-        ctx.clip();
-        ctx.strokeStyle = blk.team === 'left' ? '#e11d48' : '#0284c7';
-        ctx.lineWidth = 7;
-        for (let sy = -hh - blk.w; sy < hh + blk.w; sy += 18) {
-          ctx.beginPath();
-          ctx.moveTo(-hw - 4, sy);
-          ctx.lineTo(hw + 4, sy + blk.w * 0.9);
-          ctx.stroke();
+        for (let sy = innerT - dySlope - stripeHalfH; sy < innerB + stripeHalfH; sy += 18) {
+          const yL0 = Math.max(innerT, Math.min(innerB, sy - stripeHalfH));
+          const yL1 = Math.max(innerT, Math.min(innerB, sy + stripeHalfH));
+          const yR0 = Math.max(innerT, Math.min(innerB, sy + dySlope - stripeHalfH));
+          const yR1 = Math.max(innerT, Math.min(innerB, sy + dySlope + stripeHalfH));
+          if (yL1 <= yL0 && yR1 <= yR0) continue;
+          ctx.moveTo(innerL, yL0);
+          ctx.lineTo(innerR, yR0);
+          ctx.lineTo(innerR, yR1);
+          ctx.lineTo(innerL, yL1);
+          ctx.closePath();
         }
-        ctx.restore();
+        ctx.fill();
         ctx.strokeStyle = '#7c2d12';
         ctx.lineWidth = 2.4;
         ctx.beginPath();
@@ -5264,30 +5405,33 @@ export class GameRenderer {
         ctx.fillRect(-hw + 3, -hh + 6, blk.w - 6, 9);
         ctx.fillRect(-hw + 3, hh - 15, blk.w - 6, 9);
         ctx.fillStyle = '#cbd5e1';
-        for (let ry = -hh + 26; ry < hh - 20; ry += 22) {
-          ctx.beginPath();
-          ctx.arc(0, ry, 2.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else {
-        // Diagonal industrial caution stripes across deck edge!
-        ctx.save();
         ctx.beginPath();
-        ctx.rect(-hw + 2, -hh + 2, blk.w - 4, blk.h - 4);
-        ctx.clip();
+        for (let ry = -hh + 26; ry < hh - 20; ry += 22) {
+          ctx.moveTo(2.2, ry);
+          ctx.arc(0, ry, 2.2, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      } else {
+        // Diagonal industrial caution stripes across deck edge (clamped mathematically — 0 ctx.clip()!)
         ctx.fillStyle = '#eab308';
         ctx.fillRect(-hw + 2, hh - 8, blk.w - 4, 6);
         ctx.fillStyle = '#18181b';
+        ctx.beginPath();
+        const xL = -hw + 2;
+        const xR = hw - 2;
         for (let sx = -hw - 10; sx < hw + 10; sx += 18) {
-          ctx.beginPath();
-          ctx.moveTo(sx, hh - 8);
-          ctx.lineTo(sx + 8, hh - 8);
-          ctx.lineTo(sx + 2, hh - 2);
-          ctx.lineTo(sx - 6, hh - 2);
+          const t0 = Math.max(xL, Math.min(xR, sx));
+          const t1 = Math.max(xL, Math.min(xR, sx + 8));
+          const b1 = Math.max(xL, Math.min(xR, sx + 2));
+          const b0 = Math.max(xL, Math.min(xR, sx - 6));
+          if (t1 <= t0 && b1 <= b0) continue;
+          ctx.moveTo(t0, hh - 8);
+          ctx.lineTo(t1, hh - 8);
+          ctx.lineTo(b1, hh - 2);
+          ctx.lineTo(b0, hh - 2);
           ctx.closePath();
-          ctx.fill();
         }
-        ctx.restore();
+        ctx.fill();
       }
     } else if (style === 'jade_temple') {
       // Ancient Carved Emerald-Jade & Mossy Limestone Mayan Temple Blocks with Gold Glyphs!
@@ -5514,80 +5658,75 @@ export class GameRenderer {
         ctx.fillRect(-hw - 1, hh - 9, blk.w + 2, 9);
         ctx.strokeRect(-hw - 1, hh - 9, blk.w + 2, 9);
       } else {
-        // Chiseled gothic stringcourse cornice with dark pointed arches underneath
+        // Chiseled gothic stringcourse cornice with dark pointed arches underneath (batched into 1 path!)
         ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(-hw + 2, -hh + 2, blk.w - 4, 5);
         ctx.strokeStyle = '#475569';
         ctx.lineWidth = 1.6;
+        ctx.beginPath();
         for (let ax = -hw + 14; ax < hw - 14; ax += 24) {
-          ctx.beginPath();
+          ctx.moveTo(ax + 2, hh - 2);
           ctx.arc(ax + 12, hh - 2, 10, Math.PI, 0);
-          ctx.stroke();
         }
+        ctx.stroke();
       }
     } else if (style === 'art_deco_gold') {
       // Sleek Metropolis obsidian-slate & brushed Art-Deco gilded brass architecture!
       ctx.fillStyle = '#1e293b';
       ctx.strokeStyle = '#090d16';
       ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 2);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(2);
 
       if (blk.h > blk.w) {
-        // Vertical brushed gold pilasters & stepped chevron medallions
+        // Vertical brushed gold pilasters & stepped chevron medallions (batched into 1 path!)
         ctx.fillStyle = '#f59e0b';
         ctx.fillRect(-hw + 3, -hh + 4, 3.5, blk.h - 8);
         ctx.fillRect(hw - 6.5, -hh + 4, 3.5, blk.h - 8);
         ctx.fillStyle = '#fde047';
+        ctx.beginPath();
         for (let cy = -hh + 18; cy < hh - 12; cy += 28) {
-          ctx.beginPath();
           ctx.moveTo(0, cy - 5);
           ctx.lineTo(5, cy);
           ctx.lineTo(0, cy + 5);
           ctx.lineTo(-5, cy);
           ctx.closePath();
-          ctx.fill();
         }
+        ctx.fill();
       } else {
-        // Stepped golden Art-Deco sunburst fascia trim
+        // Stepped golden Art-Deco sunburst fascia trim (batched into 1 path!)
         ctx.fillStyle = '#f59e0b';
         ctx.fillRect(-hw + 2, -hh + 2, blk.w - 4, 4.5);
         ctx.fillRect(-hw + 2, hh - 6.5, blk.w - 4, 3.5);
         ctx.strokeStyle = '#fde047';
         ctx.lineWidth = 1.6;
+        ctx.beginPath();
         for (let sx = -hw + 16; sx < hw - 16; sx += 26) {
-          ctx.beginPath();
           ctx.moveTo(sx - 8, 3);
           ctx.lineTo(sx, -3);
           ctx.lineTo(sx + 8, 3);
-          ctx.stroke();
         }
+        ctx.stroke();
       }
     } else if (style === 'copper_mansard') {
       // Rich Parisian verdigris-turquoise oxidized copper mansard decks & gilded cornice brackets!
       ctx.fillStyle = '#1f7a6e';
       ctx.strokeStyle = '#0f3d37';
       ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 4);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(4);
 
       // Sunlit aqua verdigris ridge highlight
       ctx.fillStyle = 'rgba(153, 246, 228, 0.34)';
       ctx.fillRect(-hw + 3, -hh + 2, blk.w - 6, 5);
-      // Standing copper seams & gilded trim line
+      // Standing copper seams & gilded trim line (batched into 1 path!)
       ctx.strokeStyle = 'rgba(15, 61, 55, 0.45)';
       ctx.lineWidth = 1.8;
       if (blk.w >= blk.h) {
+        ctx.beginPath();
         for (let sx = -hw + 20; sx < hw - 14; sx += 22) {
-          ctx.beginPath();
           ctx.moveTo(sx, -hh + 2);
           ctx.lineTo(sx, hh - 2);
-          ctx.stroke();
         }
+        ctx.stroke();
         ctx.fillStyle = '#f59e0b';
         ctx.fillRect(-hw + 2, hh - 5, blk.w - 4, 3);
       } else {
@@ -5599,10 +5738,7 @@ export class GameRenderer {
       ctx.fillStyle = 'rgba(155, 216, 240, 0.72)';
       ctx.strokeStyle = '#25637a';
       ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(3);
 
       // Diagonal glass shine streak
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
@@ -5617,20 +5753,17 @@ export class GameRenderer {
       ctx.fillStyle = blk.team === 'left' ? '#bd5442' : '#5f6f87';
       ctx.strokeStyle = '#2e1d1a';
       ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(3);
 
-      // Brick mortar lines
+      // Brick mortar lines (batched into 1 path!)
       ctx.strokeStyle = 'rgba(255, 245, 235, 0.28)';
       ctx.lineWidth = 1.5;
+      ctx.beginPath();
       for (let y = -hh + 14; y < hh - 4; y += 16) {
-        ctx.beginPath();
         ctx.moveTo(-hw + 2, y);
         ctx.lineTo(hw - 2, y);
-        ctx.stroke();
       }
+      ctx.stroke();
       // Chimney stone crown cap if brick is a chimney
       if (blk.propKind === 'chimney') {
         ctx.fillStyle = '#334155';
@@ -5647,10 +5780,7 @@ export class GameRenderer {
       ctx.fillStyle = TEAM_META[blk.team].roofColor;
       ctx.strokeStyle = '#261414';
       ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 5);
-      ctx.fill();
-      ctx.stroke();
+      fillStrokeBlockRect(5);
 
       // Shingle accent strip
       ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
@@ -5660,9 +5790,7 @@ export class GameRenderer {
       ctx.fillStyle = mat.fill;
       ctx.strokeStyle = mat.stroke;
       ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
-      ctx.fill();
+      fillStrokeBlockRect(3);
       ctx.stroke();
 
       // Wood grain line & nail dots
@@ -7044,14 +7172,14 @@ export class GameRenderer {
     // Strictly stationary at exact fixed world coordinates (zero bobbing, zero sway)
     ctx.translate(mb.x, mb.y);
 
-    // Subtle static warm golden aura behind the crate
-    const aura = ctx.createRadialGradient(0, 0, r * 0.4, 0, 0, r * 1.9);
-    aura.addColorStop(0, 'rgba(253, 224, 71, 0.34)');
-    aura.addColorStop(0.55, 'rgba(250, 204, 21, 0.14)');
-    aura.addColorStop(1, 'rgba(250, 204, 21, 0)');
-    ctx.fillStyle = aura;
+    // Subtle static warm golden aura behind the crate (2 fast concentric circles — 0 createRadialGradient!)
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.14)';
     ctx.beginPath();
     ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(253, 224, 71, 0.26)';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.25, 0, Math.PI * 2);
     ctx.fill();
 
     // Subtle static dashed target ring so players can line up slingshot arcs cleanly
@@ -7095,22 +7223,21 @@ export class GameRenderer {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
     ctx.fillRect(-r + 7, -r + 7, size - 14, 5);
 
-    // 4 brass/iron corner rivets
+    // 4 brass/iron corner rivets (batched into 1 path!)
     ctx.fillStyle = '#475569';
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 1.4;
     const inset = r - 6;
-    for (const [rx, ry] of [
-      [-inset, -inset],
-      [inset, -inset],
-      [-inset, inset],
-      [inset, inset],
-    ]) {
-      ctx.beginPath();
-      ctx.arc(rx, ry, 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
+    ctx.beginPath();
+    ctx.arc(-inset, -inset, 3, 0, Math.PI * 2);
+    ctx.moveTo(inset + 3, -inset);
+    ctx.arc(inset, -inset, 3, 0, Math.PI * 2);
+    ctx.moveTo(-inset + 3, inset);
+    ctx.arc(-inset, inset, 3, 0, Math.PI * 2);
+    ctx.moveTo(inset + 3, inset);
+    ctx.arc(inset, inset, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
 
     // Crisp bold "?" Mystery emblem in center
     ctx.font = '800 32px "Bricolage Grotesque", sans-serif';
@@ -7155,14 +7282,14 @@ export class GameRenderer {
       const scalePop = 1 + pulse * 0.28;
       ctx.scale(scalePop, scalePop);
 
-      // Luminous vortex halo
-      const halo = ctx.createRadialGradient(0, 0, r * 0.25, 0, 0, r * 1.75);
-      halo.addColorStop(0, 'rgba(15, 23, 42, 0.85)');
-      halo.addColorStop(0.55, `${col}66`);
-      halo.addColorStop(1, `${col}00`);
-      ctx.fillStyle = halo;
+      // Luminous vortex halo (2 concentric circles — 0 createRadialGradient!)
+      ctx.fillStyle = `${col}26`;
       ctx.beginPath();
       ctx.arc(0, 0, r * 1.75, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `${col}44`;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.32, 0, Math.PI * 2);
       ctx.fill();
 
       // Deep dark portal event horizon core
@@ -7226,13 +7353,14 @@ export class GameRenderer {
         ctx.globalAlpha = 1;
       }
 
-      // Outer glowing pinball bumper ring
-      const glow = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, r * 1.6);
-      glow.addColorStop(0, `${col}77`);
-      glow.addColorStop(1, `${col}00`);
-      ctx.fillStyle = glow;
+      // Outer glowing pinball bumper ring (2 concentric circles — 0 createRadialGradient!)
+      ctx.fillStyle = `${col}28`;
       ctx.beginPath();
       ctx.arc(0, 0, r * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `${col}48`;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.24, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = col;
@@ -7349,13 +7477,14 @@ export class GameRenderer {
     ctx.translate(s.x, s.y);
     ctx.rotate(sway);
 
-    // Subtle luminous prize aura behind the drifting surprise
-    const aura = ctx.createRadialGradient(0, 6, 10, 0, 6, s.radius * 2.1);
-    aura.addColorStop(0, `${s.color}44`);
-    aura.addColorStop(1, `${s.color}00`);
-    ctx.fillStyle = aura;
+    // Subtle luminous prize aura behind the drifting surprise (2 concentric circles — 0 createRadialGradient!)
+    ctx.fillStyle = `${s.color}22`;
     ctx.beginPath();
-    ctx.arc(0, 6, s.radius * 2.1, 0, Math.PI * 2);
+    ctx.arc(0, 6, s.radius * 2.05, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = `${s.color}38`;
+    ctx.beginPath();
+    ctx.arc(0, 6, s.radius * 1.35, 0, Math.PI * 2);
     ctx.fill();
 
     if (s.kind === 'balloon') {
@@ -7387,27 +7516,27 @@ export class GameRenderer {
       ctx.closePath();
       ctx.fill();
 
-      // Contrasting curved vertical balloon gore stripe
-      ctx.save();
-      ctx.clip();
+      ctx.stroke();
+
+      // Contrasting curved vertical balloon gore stripe (exact bezier — 0 ctx.clip()!)
       ctx.fillStyle = s.accentColor;
       ctx.beginPath();
-      ctx.ellipse(0, -r * 0.14, r * 0.44, r * 1.05, 0, 0, Math.PI * 2);
+      ctx.moveTo(-5, r * 0.74);
+      ctx.bezierCurveTo(-r * 0.52, r * 0.22, -r * 0.48, -r * 0.96, 0, -r * 1.03);
+      ctx.bezierCurveTo(r * 0.48, -r * 0.96, r * 0.52, r * 0.22, 5, r * 0.74);
+      ctx.closePath();
       ctx.fill();
-      ctx.restore();
-
-      ctx.stroke();
     } else {
       // Billowing Silk Parachute Canopy + Shroud Lines!
       const r = s.radius + 4;
       ctx.strokeStyle = '#475569';
       ctx.lineWidth = 1.8;
+      ctx.beginPath();
       for (const sx of [-r * 0.88, -r * 0.35, r * 0.35, r * 0.88]) {
-        ctx.beginPath();
         ctx.moveTo(sx, 0);
         ctx.lineTo(sx * 0.35, r + 12);
-        ctx.stroke();
       }
+      ctx.stroke();
       ctx.fillStyle = s.color;
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2.8;
@@ -7415,15 +7544,15 @@ export class GameRenderer {
       ctx.arc(0, 2, r, Math.PI, 0);
       ctx.closePath();
       ctx.fill();
-      // Clean clipped center parachute gore panel
-      ctx.save();
-      ctx.clip();
+      // Center parachute gore panel (exact interior semi-ellipse — 0 ctx.clip()!)
       ctx.fillStyle = s.accentColor;
       ctx.beginPath();
-      ctx.ellipse(0, 2, r * 0.36, r * 1.05, 0, Math.PI, 0);
+      ctx.ellipse(0, 2, r * 0.36, r, 0, Math.PI, 0);
       ctx.closePath();
       ctx.fill();
-      ctx.restore();
+      ctx.beginPath();
+      ctx.arc(0, 2, r, Math.PI, 0);
+      ctx.closePath();
       ctx.stroke();
     }
 

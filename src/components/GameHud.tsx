@@ -20,7 +20,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { TEAM_META, TURN_TIME_LIMIT, WEAPONS } from '../game/constants';
 import { NEUTRAL_STRUCTURES } from '../game/maps/neutralStructures';
 import { CAMERA_MAX_ZOOM_MULT } from '../game/rules';
@@ -93,7 +93,7 @@ const AI_PERSONALITY_META: Record<AiPersonalityId, { label: string; color: strin
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-1';
 
-export function GameHud({
+export const GameHud = memo(function GameHud({
   hud,
   mode,
   localTeam,
@@ -437,7 +437,7 @@ export function GameHud({
         <div className="flex flex-wrap min-[820px]:flex-nowrap items-start justify-between gap-1 min-[820px]:gap-2 w-full">
           {/* Top-Left: Maple House Vitality Plaque + Hype Gauge */}
           <div
-            className={`order-1 pointer-events-auto flex flex-col gap-1 px-1.5 sm:px-2 xl:px-2.5 py-1 xl:py-1.5 rounded-xl border-2 xl:border-[2.5px] transition-all shrink-0 ${
+            className={`order-1 pointer-events-auto flex flex-col gap-1 px-1.5 sm:px-2 xl:px-2.5 py-1 xl:py-1.5 rounded-xl border-2 xl:border-[2.5px] transition-colors shrink-0 ${
               leftActive
                 ? 'bg-[#fff8eb] border-[#d9483b] ring-2 ring-[#d9483b]/35 shadow-[0_2px_0_#96281e] xl:shadow-[0_3px_0_#96281e]'
                 : 'bg-[#f6efe2]/85 border-[#1e293b]/80 shadow-[0_2px_0_#1e293b] opacity-90'
@@ -460,7 +460,7 @@ export function GameHud({
                   <span className="hidden xl:inline">{hud.leftMapName} · </span>
                   <span>{hud.leftIntegrityPct}%</span>
                   {leftPctDelta !== null && (
-                    <span className="px-1 rounded bg-red-600 text-white text-[8px] font-black leading-tight animate-bounce">
+                    <span className="px-1 rounded bg-red-600 text-white text-[8px] font-black leading-tight animate-bounce transform-gpu">
                       -{leftPctDelta}%
                     </span>
                   )}
@@ -473,6 +473,7 @@ export function GameHud({
                 {hud.leftNeighbors.map((n) => (
                   <VitalityPip
                     key={n.id}
+                    neighborId={n.id}
                     name={n.name}
                     weapon={n.signatureWeapon}
                     weaponLabel={WEAPONS[n.signatureWeapon].name}
@@ -487,7 +488,7 @@ export function GameHud({
                     passiveId={n.passiveId}
                     teamColor={TEAM_META.left.primary}
                     selectable={canPickLeft}
-                    onClick={canPickLeft ? () => onSelectNeighbor?.(n.id) : undefined}
+                    onSelectId={canPickLeft ? onSelectNeighbor : undefined}
                   />
                 ))}
               </div>
@@ -498,16 +499,20 @@ export function GameHud({
               <div className="flex items-center gap-1.5" title={`Maple Hype Meter: ${leftHype}% (100% arms a W.M.D.!)`}>
                 <span
                   className={`font-display text-[8px] font-black uppercase tracking-wider leading-none whitespace-nowrap ${
-                    leftHype >= 100 ? 'text-amber-600 animate-pulse' : 'text-slate-500'
+                    leftHype >= 100
+                      ? leftActive
+                        ? 'text-amber-600 animate-pulse transform-gpu'
+                        : 'text-amber-600'
+                      : 'text-slate-500'
                   }`}
                 >
                   {leftHype >= 100 ? 'W.M.D. READY!' : 'HYPE'}
                 </span>
                 <div className="flex-1 h-1.5 rounded-full bg-slate-900/15 overflow-hidden border border-slate-900/15">
                   <div
-                    className={`h-full rounded-full transition-all duration-300 ${
+                    className={`h-full rounded-full transition-[width] duration-300 ${
                       leftHype >= 100
-                        ? 'bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-500 animate-pulse'
+                        ? 'bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-500'
                         : 'bg-gradient-to-r from-[#d9483b] to-amber-400'
                     }`}
                     style={{ width: `${leftHype}%` }}
@@ -603,7 +608,7 @@ export function GameHud({
                       className={`px-1.5 py-0.5 rounded-md border font-mono-num text-[8px] xl:text-[9px] font-black tracking-tight leading-none cursor-pointer transition-colors ${FOCUS_RING} ${
                         isSuperWmdShot
                           ? 'bg-amber-500 hover:bg-amber-400 text-[#0f172a] border-[#0f172a]'
-                          : 'bg-[#0f172a] hover:bg-slate-800 text-amber-300 border-amber-400 animate-pulse'
+                          : 'bg-[#0f172a] hover:bg-slate-800 text-amber-300 border-amber-400 animate-pulse transform-gpu'
                       }`}
                     >
                       {isSuperWmdShot ? 'W.M.D. ON' : 'ARM [X]'}
@@ -647,7 +652,7 @@ export function GameHud({
                   <div className="absolute inset-y-0 left-1/2 w-px bg-slate-500/70" />
                   {!windCalm && (
                     <div
-                      className="absolute inset-y-0 rounded-full transition-all duration-300"
+                      className="absolute inset-y-0 rounded-full transition-[left,width] duration-300"
                       style={{
                         left: hud.wind > 0 ? '50%' : `${50 - windPct * 0.5}%`,
                         width: `${Math.max(8, windPct * 0.5)}%`,
@@ -664,14 +669,14 @@ export function GameHud({
               <div className="flex flex-col items-center min-w-[26px] xl:min-w-[36px] shrink-0">
                 <span
                   className={`font-mono-num text-[11px] xl:text-sm font-extrabold leading-tight ${
-                    isTimerUrgent ? 'text-red-600 animate-pulse' : 'text-slate-900'
+                    isTimerUrgent ? 'text-red-600 animate-pulse transform-gpu' : 'text-slate-900'
                   }`}
                 >
                   {isUnlimitedTimer ? '∞' : `${hud.turnTimer}s`}
                 </span>
                 <div className="w-6.5 xl:w-9 h-1.5 rounded-full bg-slate-200 overflow-hidden mt-0.5">
                   <div
-                    className={`h-full rounded-full transition-all duration-300 ${
+                    className={`h-full rounded-full transition-[width] duration-300 ${
                       isUnlimitedTimer
                         ? 'bg-emerald-500'
                         : isTimerUrgent
@@ -692,9 +697,9 @@ export function GameHud({
                 {hud.suddenDeathActive && (
                   <div
                     data-testid="sudden-death-pill"
-                    className="pointer-events-auto flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-700 text-white border-2 border-[#0f172a] shadow-xs text-[10px] font-black tracking-wide whitespace-nowrap animate-pulse"
+                    className="pointer-events-auto flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-700 text-white border-2 border-amber-300 shadow-[0_2px_0_#0f172a] text-[10px] font-black tracking-wide whitespace-nowrap"
                   >
-                    <Skull className="w-3 h-3 shrink-0" />
+                    <Skull className="w-3 h-3 shrink-0 text-amber-200" />
                     <span>SUDDEN DEATH · LV {hud.suddenDeathLevel ?? 1}</span>
                   </div>
                 )}
@@ -740,7 +745,7 @@ export function GameHud({
                   initial={{ opacity: 0, y: -8, scale: 0.92 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: -6, scale: 0.95 }}
-                  className="pointer-events-auto flex items-center gap-2 px-3 py-1 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-300 text-[#0f172a] border-2 border-[#0f172a] shadow-[0_3px_0_#0f172a] text-[11px] font-black tracking-wide"
+                  className="pointer-events-auto transform-gpu flex items-center gap-2 px-3 py-1 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-300 text-[#0f172a] border-2 border-[#0f172a] shadow-[0_3px_0_#0f172a] text-[11px] font-black tracking-wide"
                 >
                   <WeaponIcon weapon={wmdUnlockToast.weapon} className="w-4 h-4 shrink-0" />
                   <span>{WEAPONS[wmdUnlockToast.weapon].name.toUpperCase()} UNLOCKED!</span>
@@ -787,7 +792,7 @@ export function GameHud({
           {/* Top-Right: Oak House Plaque + Hype Gauge + Square Utility Controls */}
           <div className="order-2 min-[820px]:order-3 flex items-start gap-1 xl:gap-2 shrink-0">
             <div
-              className={`pointer-events-auto flex flex-col gap-1 px-1.5 sm:px-2 xl:px-2.5 py-1 xl:py-1.5 rounded-xl border-2 xl:border-[2.5px] transition-all ${
+              className={`pointer-events-auto flex flex-col gap-1 px-1.5 sm:px-2 xl:px-2.5 py-1 xl:py-1.5 rounded-xl border-2 xl:border-[2.5px] transition-colors ${
                 rightActive
                   ? 'bg-[#fff8eb] border-[#2563eb] ring-2 ring-[#2563eb]/35 shadow-[0_2px_0_#1d4094] xl:shadow-[0_3px_0_#1d4094]'
                   : 'bg-[#f6efe2]/85 border-[#1e293b]/80 shadow-[0_2px_0_#1e293b] opacity-90'
@@ -798,6 +803,7 @@ export function GameHud({
                   {hud.rightNeighbors.map((n) => (
                     <VitalityPip
                       key={n.id}
+                      neighborId={n.id}
                       name={n.name}
                       weapon={n.signatureWeapon}
                       weaponLabel={WEAPONS[n.signatureWeapon].name}
@@ -812,7 +818,7 @@ export function GameHud({
                       passiveId={n.passiveId}
                       teamColor={TEAM_META.right.primary}
                       selectable={canPickRight}
-                      onClick={canPickRight ? () => onSelectNeighbor?.(n.id) : undefined}
+                      onSelectId={canPickRight ? onSelectNeighbor : undefined}
                     />
                   ))}
                 </div>
@@ -833,7 +839,7 @@ export function GameHud({
                       <span className="hidden sm:inline text-amber-700 font-extrabold">Pick ·</span>
                     )}
                     {rightPctDelta !== null && (
-                      <span className="px-1 rounded bg-red-600 text-white text-[8px] font-black leading-tight animate-bounce">
+                      <span className="px-1 rounded bg-red-600 text-white text-[8px] font-black leading-tight animate-bounce transform-gpu">
                         -{rightPctDelta}%
                       </span>
                     )}
@@ -851,9 +857,9 @@ export function GameHud({
                   </span>
                   <div className="flex-1 h-1.5 rounded-full bg-slate-900/15 overflow-hidden border border-slate-900/15">
                     <div
-                      className={`h-full rounded-full transition-all duration-300 ml-auto ${
+                      className={`h-full rounded-full transition-[width] duration-300 ml-auto ${
                         rightHype >= 100
-                          ? 'bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-500 animate-pulse'
+                          ? 'bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-500'
                           : 'bg-gradient-to-r from-sky-400 to-[#2563eb]'
                       }`}
                       style={{ width: `${rightHype}%` }}
@@ -861,7 +867,11 @@ export function GameHud({
                   </div>
                   <span
                     className={`font-display text-[8px] font-black uppercase tracking-wider leading-none whitespace-nowrap ${
-                      rightHype >= 100 ? 'text-amber-600 animate-pulse' : 'text-slate-500'
+                      rightHype >= 100
+                        ? rightActive
+                          ? 'text-amber-600 animate-pulse transform-gpu'
+                          : 'text-amber-600'
+                        : 'text-slate-500'
                     }`}
                   >
                     {rightHype >= 100 ? 'W.M.D. READY!' : 'HYPE'}
@@ -931,7 +941,7 @@ export function GameHud({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.94 }}
                 transition={{ type: 'spring', stiffness: 520, damping: 28 }}
-                className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-3.5 py-1 rounded-2xl bg-[#0f172a]/92 text-white border-2 border-amber-400 shadow-[0_4px_12px_rgba(15,23,42,0.4)] font-mono-num text-[11px] sm:text-xs font-extrabold"
+                className="transform-gpu flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-3.5 py-1 rounded-2xl bg-[#0f172a]/92 text-white border-2 border-amber-400 shadow-[0_4px_12px_rgba(15,23,42,0.4)] font-mono-num text-[11px] sm:text-xs font-extrabold"
               >
                 <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 {liveCombo.blocks > 0 && (
@@ -957,7 +967,7 @@ export function GameHud({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.95 }}
                 transition={{ type: 'spring', stiffness: 450, damping: 28 }}
-                className={`flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-3.5 py-1 rounded-2xl border-2 shadow-[0_4px_12px_rgba(15,23,42,0.38)] text-[11px] sm:text-xs font-extrabold ${
+                className={`transform-gpu flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-3.5 py-1 rounded-2xl border-2 shadow-[0_4px_12px_rgba(15,23,42,0.38)] text-[11px] sm:text-xs font-extrabold ${
                   visibleRecap.isMiss
                     ? 'bg-slate-900/90 text-slate-200 border-slate-500'
                     : 'bg-[#0f172a]/94 text-white border-amber-400'
@@ -1001,7 +1011,7 @@ export function GameHud({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -10, scale: 0.96 }}
                 transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.7 }}
-                className="flex items-center gap-2 px-3 sm:px-4 py-1 sm:py-1.5 rounded-2xl bg-[#0f172a]/92 text-white border-2 border-[#fff8eb]/80 shadow-[0_4px_12px_rgba(15,23,42,0.38)]"
+                className="transform-gpu flex items-center gap-2 px-3 sm:px-4 py-1 sm:py-1.5 rounded-2xl bg-[#0f172a]/92 text-white border-2 border-[#fff8eb]/80 shadow-[0_4px_12px_rgba(15,23,42,0.38)]"
               >
                 <span
                   className="w-2.5 h-2.5 rounded-full shrink-0 ring-2 ring-white/50"
@@ -1040,7 +1050,7 @@ export function GameHud({
                 e.currentTarget.blur();
                 onTriggerAbility();
               }}
-              className={`pointer-events-auto flex items-center gap-2 font-display px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl bg-[#f59e0b] hover:bg-[#d97706] text-[#0f172a] font-extrabold text-xs sm:text-sm xl:text-base border-[2.5px] border-[#0f172a] shadow-[0_4px_0_#0f172a] cursor-pointer active:translate-y-0.5 ${FOCUS_RING}`}
+              className={`pointer-events-auto transform-gpu flex items-center gap-2 font-display px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl bg-[#f59e0b] hover:bg-[#d97706] text-[#0f172a] font-extrabold text-xs sm:text-sm xl:text-base border-[2.5px] border-[#0f172a] shadow-[0_4px_0_#0f172a] cursor-pointer active:translate-y-0.5 ${FOCUS_RING}`}
             >
               <Zap className="w-4 h-4 fill-current shrink-0" />
               <span>{abilityWeaponSpec.abilityHint}</span>
@@ -1063,7 +1073,7 @@ export function GameHud({
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 10 }}
-              className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0f172a]/90 text-[#fff8eb] border-2 border-amber-400/80 shadow-md text-[11px] sm:text-xs font-bold"
+              className="pointer-events-auto transform-gpu flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0f172a]/90 text-[#fff8eb] border-2 border-amber-400/80 shadow-md text-[11px] sm:text-xs font-bold"
             >
               <span>
                 {isTouchDevice
@@ -1160,7 +1170,7 @@ export function GameHud({
                         e.currentTarget.blur();
                         if (!isCooling) onSelectNeighbor?.(n.id);
                       }}
-                      className={`relative flex items-center gap-1.5 px-1.5 sm:px-2 py-1 rounded-lg border-2 text-left transition-all shrink-0 ${FOCUS_RING} ${
+                      className={`relative flex items-center gap-1.5 px-1.5 sm:px-2 py-1 rounded-lg border-2 text-left transition-colors shrink-0 ${FOCUS_RING} ${
                         isCooling
                           ? 'bg-slate-200/80 border-slate-400 opacity-55 cursor-not-allowed'
                           : isSelected
@@ -1362,4 +1372,4 @@ export function GameHud({
       </div>
     </div>
   );
-}
+});

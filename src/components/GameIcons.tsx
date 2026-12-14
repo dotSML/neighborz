@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { NeighborPassiveId, WeaponId } from '../game/types';
 
 export const NEIGHBOR_PASSIVE_META: Record<
@@ -31,7 +31,7 @@ export const NEIGHBOR_PASSIVE_META: Record<
   },
 };
 
-export function TitleCrestSvg({
+export const TitleCrestSvg = memo(function TitleCrestSvg({
   className = 'w-full max-w-[540px] h-auto drop-shadow-[0_6px_0_rgba(24,32,42,0.42)]',
 }: {
   className?: string;
@@ -107,9 +107,15 @@ export function TitleCrestSvg({
       </text>
     </svg>
   );
-}
+});
 
-export function WeaponIcon({ weapon, className = 'w-6 h-6' }: { weapon: WeaponId; className?: string }) {
+export const WeaponIcon = memo(function WeaponIcon({
+  weapon,
+  className = 'w-6 h-6',
+}: {
+  weapon: WeaponId;
+  className?: string;
+}) {
   switch (weapon) {
     case 'cow':
       return (
@@ -301,9 +307,10 @@ export function WeaponIcon({ weapon, className = 'w-6 h-6' }: { weapon: WeaponId
         </svg>
       );
   }
-}
+});
 
 export interface VitalityPipProps {
+  neighborId?: string;
   hp: number;
   maxHp: number;
   alive: boolean;
@@ -319,10 +326,12 @@ export interface VitalityPipProps {
   weapon?: WeaponId;
   compactWeaponBadge?: boolean;
   onClick?: () => void;
+  onSelectId?: (neighborId: string) => void;
   selectable?: boolean;
 }
 
-export function VitalityPip({
+export const VitalityPip = memo(function VitalityPip({
+  neighborId,
   hp,
   maxHp,
   alive,
@@ -338,6 +347,7 @@ export function VitalityPip({
   weapon,
   compactWeaponBadge = false,
   onClick,
+  onSelectId,
   selectable = false,
 }: VitalityPipProps) {
   const prevHpRef = useRef(hp);
@@ -486,7 +496,7 @@ export function VitalityPip({
       <div className="w-4 sm:w-5 xl:w-6 h-1 rounded-full bg-slate-900/25 overflow-hidden">
         {alive && (
           <div
-            className="h-full rounded-full transition-all duration-200"
+            className="h-full rounded-full transition-[width] duration-200"
             style={{
               width: `${Math.max(8, Math.round(ratio * 100))}%`,
               backgroundColor: isBraced || hasShield ? '#0ea5e9' : hpBarColor,
@@ -501,7 +511,7 @@ export function VitalityPip({
     </>
   );
 
-  const baseClass = `relative flex flex-col items-center gap-0.5 rounded-md xl:rounded-lg px-0.5 py-0.5 transition-all ${
+  const baseClass = `relative flex flex-col items-center gap-0.5 rounded-md xl:rounded-lg px-0.5 py-0.5 transition-[transform,background-color] ${
     isCoolingDown ? 'opacity-55 grayscale-[35%]' : ''
   } ${
     isFlashing
@@ -515,7 +525,9 @@ export function VitalityPip({
             : ''
   }`;
 
-  if (selectable && alive && onClick) {
+  const canHandleSelect = Boolean(onClick || (onSelectId && neighborId));
+
+  if (selectable && alive && canHandleSelect) {
     return (
       <button
         type="button"
@@ -525,7 +537,9 @@ export function VitalityPip({
         title={titleText}
         onClick={(e) => {
           e.currentTarget.blur();
-          if (!isCoolingDown) onClick();
+          if (isCoolingDown) return;
+          if (onClick) onClick();
+          else if (onSelectId && neighborId) onSelectId(neighborId);
         }}
         className={`${baseClass} ${
           isCoolingDown
@@ -543,4 +557,4 @@ export function VitalityPip({
       {pipBody}
     </div>
   );
-}
+});

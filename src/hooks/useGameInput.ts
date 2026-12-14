@@ -58,7 +58,8 @@ export interface UseGameInputOptions {
   getCurrentSnapshot: () => WorldSnapshot | null;
   canLocalControl: (snap: WorldSnapshot) => boolean;
   canLocalTriggerAbility: (snap: WorldSnapshot) => boolean;
-  syncZoomDisplay: (rawMult: number) => void;
+  syncZoomDisplay: (rawMult: number, immediate?: boolean) => void;
+  getCanvasRect?: (refresh?: boolean) => DOMRect | null;
   onFireShot: (team: TeamId, pull: Vec2, weapon: WeaponId) => void;
   onTriggerAbility: (targetWorld?: Vec2) => void;
   onFocusPreset: (preset: HudCameraPreset) => void;
@@ -160,6 +161,7 @@ export function useGameInput({
   canLocalControl,
   canLocalTriggerAbility,
   syncZoomDisplay,
+  getCanvasRect,
   onFireShot,
   onTriggerAbility,
   onFocusPreset,
@@ -246,6 +248,14 @@ export function useGameInput({
       setHoveringPickable(nextId !== null);
     },
     [onHoverNeighbor, rendererRef]
+  );
+
+  const readCanvasRect = useCallback(
+    (refresh = false): DOMRect | null => {
+      if (getCanvasRect) return getCanvasRect(refresh);
+      return canvasRef.current?.getBoundingClientRect() ?? null;
+    },
+    [canvasRef, getCanvasRect]
   );
 
   const clearAimPreview = useCallback(
@@ -448,12 +458,13 @@ export function useGameInput({
       const renderer = rendererRef.current;
       if (!renderer) return;
       e.preventDefault();
-      const rect = canvas.getBoundingClientRect();
+      const rect = readCanvasRect(false);
+      if (!rect) return;
       const clampedDelta = Math.max(-160, Math.min(160, e.deltaY));
       const sensitivity = e.ctrlKey ? 0.0085 : 0.0019;
       const factor = Math.exp(-clampedDelta * sensitivity);
       const next = renderer.zoomAtScreenPoint(factor, e.clientX, e.clientY, rect, getCurrentSnapshot());
-      syncZoomDisplay(next);
+      syncZoomDisplay(next, false);
     };
 
     // Global cleanup prevents mobile pinch-zoom trap when uncaptured pointers release outside canvas
@@ -498,7 +509,7 @@ export function useGameInput({
       window.removeEventListener('blur', onReleaseAll);
       document.removeEventListener('visibilitychange', onReleaseAll);
     };
-  }, [cancelAimOnly, cancelAllInput, canvasRef, getCurrentSnapshot, rendererRef, screenRef, syncZoomDisplay]);
+  }, [cancelAimOnly, cancelAllInput, canvasRef, getCurrentSnapshot, readCanvasRect, rendererRef, screenRef, syncZoomDisplay]);
 
   // Keyboard shortcuts listener
   useEffect(() => {
@@ -854,7 +865,8 @@ export function useGameInput({
 
       // Mid-air tap/click triggers special ability with exact tapped world target (for Steerable Firework!)
       if (canLocalTriggerAbility(snap)) {
-        const rect = canvas.getBoundingClientRect();
+        const rect = readCanvasRect(true);
+        if (!rect) return;
         const worldPt = renderer.screenToWorld(e.clientX, e.clientY, rect);
         onTriggerAbility(worldPt);
         return;
@@ -862,7 +874,8 @@ export function useGameInput({
 
       if (!canLocalControl(snap)) return;
 
-      const rect = canvas.getBoundingClientRect();
+      const rect = readCanvasRect(true);
+      if (!rect) return;
       const screenPullRadius = Math.min(185, Math.max(115, Math.min(rect.width, rect.height) * 0.25));
 
       try {
@@ -899,6 +912,7 @@ export function useGameInput({
       onDismissOnboarding,
       onTriggerAbility,
       panModeRef,
+      readCanvasRect,
       rendererRef,
       screenRef,
     ]
@@ -923,9 +937,11 @@ export function useGameInput({
           const factor = dist / Math.max(12, pinchRef.current.prevDist);
 
           renderer.panByScreenDelta(dx, dy);
-          const rect = canvas.getBoundingClientRect();
-          const next = renderer.zoomAtScreenPoint(factor, midX, midY, rect, getCurrentSnapshot());
-          syncZoomDisplay(next);
+          const rect = readCanvasRect(false);
+          if (rect) {
+            const next = renderer.zoomAtScreenPoint(factor, midX, midY, rect, getCurrentSnapshot());
+            syncZoomDisplay(next, false);
+          }
 
           pinchRef.current.prevDist = dist;
           pinchRef.current.prevMidX = midX;
@@ -942,7 +958,7 @@ export function useGameInput({
         pan.lastX = e.clientX;
         pan.lastY = e.clientY;
         renderer.panByScreenDelta(dx, dy);
-        syncZoomDisplay(renderer.getCameraStatus().zoomMult);
+        syncZoomDisplay(renderer.getCameraStatus().zoomMult, false);
         return;
       }
 
@@ -957,10 +973,12 @@ export function useGameInput({
         ) {
           const snap = getCurrentSnapshot();
           if (snap && snap.hud.turnOrder === 'pick' && canLocalControl(snap)) {
-            const rect = canvas.getBoundingClientRect();
-            const worldPt = renderer.screenToWorld(e.clientX, e.clientY, rect);
-            const hit = findEligibleNeighborAtWorld(snap, worldPt);
-            updateHoveredNeighbor(hit?.id ?? null);
+            const rect = readCanvasRect(false);
+            if (rect) {
+              const worldPt = renderer.screenToWorld(e.clientX, e.clientY, rect);
+              const hit = findEligibleNeighborAtWorld(snap, worldPt);
+              updateHoveredNeighbor(hit?.id ?? null);
+            }
           } else {
             updateHoveredNeighbor(null);
           }
@@ -1022,6 +1040,7 @@ export function useGameInput({
       emitAimPreview,
       getCurrentSnapshot,
       modalOverlayOpenRef,
+      readCanvasRect,
       rendererRef,
       screenRef,
       syncZoomDisplay,
@@ -1083,26 +1102,27 @@ export function useGameInput({
           maxMove < TAP_MAX_SCREEN_MOVE_PX &&
           snap.hud.turnOrder === 'pick' &&
           onSelectNeighbor &&
-          canvasRef.current &&
           rendererRef.current
         ) {
-          const rect = canvasRef.current.getBoundingClientRect();
-          const worldPt = rendererRef.current.screenToWorld(e.clientX, e.clientY, rect);
-          const hit = findEligibleNeighborAtWorld(snap, worldPt);
-          if (hit && hit.id !== snap.hud.activeNeighborId) {
-            updateHoveredNeighbor(null);
-            onSelectNeighbor(hit.id);
+          const rect = readCanvasRect(false);
+          if (rect) {
+            const worldPt = rendererRef.current.screenToWorld(e.clientX, e.clientY, rect);
+            const hit = findEligibleNeighborAtWorld(snap, worldPt);
+            if (hit && hit.id !== snap.hud.activeNeighborId) {
+              updateHoveredNeighbor(null);
+              onSelectNeighbor(hit.id);
+            }
           }
         }
       }
     },
     [
       canLocalControl,
-      canvasRef,
       clearAimPreview,
       getCurrentSnapshot,
       onFireShot,
       onSelectNeighbor,
+      readCanvasRect,
       rendererRef,
       screenRef,
       updateHoveredNeighbor,

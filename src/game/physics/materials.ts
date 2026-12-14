@@ -108,7 +108,7 @@ export interface PropOverrideSpec {
 export const PROP_OVERRIDES: Partial<Record<PropKind, PropOverrideSpec>> = {
   tnt: { hp: 28, interactive: true },
   gas_grill: { hp: 30, density: 0.0022, interactive: true },
-  couch: { hp: 72, restitution: 0.94, friction: 0.65, interactive: true },
+  couch: { hp: 72, restitution: 0.16, friction: 0.72, interactive: true },
   tv: { hp: 38, interactive: true },
   arcade: { hp: 46, interactive: true },
   steam_boiler: { hp: 42, density: 0.0024, interactive: true },

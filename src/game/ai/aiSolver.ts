@@ -247,6 +247,36 @@ export function solveBallisticPull(
   return { pull: { x: pullX, y: pullY }, clamped };
 }
 
+interface CachedSolidBlock {
+  blk: BlockState;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  isHardBlocker: boolean;
+}
+
+function buildSolidBlockBroadphase(blocks: ReadonlyArray<BlockState>): CachedSolidBlock[] {
+  const out: CachedSolidBlock[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const blk = blocks[i];
+    if (blk.material === 'glass' || blk.material === 'prop') continue;
+    const c = Math.abs(Math.cos(blk.angle));
+    const s = Math.abs(Math.sin(blk.angle));
+    const halfX = (blk.w * c + blk.h * s) * 0.5 + 14;
+    const halfY = (blk.w * s + blk.h * c) * 0.5 + 14;
+    out.push({
+      blk,
+      minX: blk.x - halfX,
+      maxX: blk.x + halfX,
+      minY: blk.y - halfY,
+      maxY: blk.y + halfY,
+      isHardBlocker: Boolean(blk.isStatic || blk.isLandscape || blk.material === 'steel' || blk.material === 'brick'),
+    });
+  }
+  return out;
+}
+
 /**
  * Simulates a candidate trajectory forward and returns how close it gets to `target` without
  * slamming prematurely into terrain, friendly walls, self-blast danger zones, or a moving Trampoline Shield.
@@ -254,7 +284,8 @@ export function solveBallisticPull(
 function scoreCandidateArc(
   ctx: AiWorldContext,
   pull: Vec2,
-  target: Vec2
+  target: Vec2,
+  solidBlocks: ReadonlyArray<CachedSolidBlock>
 ): { minDist: number; blockedEarly: boolean; softPenalty: number; hitsShield: boolean; selfRisk: boolean } {
   const { velocity, valid } = computeSlingshotVelocity(pull, ctx.weapon);
   if (!valid) return { minDist: 9999, blockedEarly: true, softPenalty: 0, hitsShield: false, selfRisk: true };
@@ -307,14 +338,22 @@ function scoreCandidateArc(
     if (!pastOwnHouse) {
       prevRayPt = pt;
     } else if (i % 2 === 0 || i === pts.length - 1) {
-      for (let bIdx = 0; bIdx < ctx.blocks.length; bIdx++) {
-        const blk = ctx.blocks[bIdx];
-        if (blk.material === 'glass' || blk.material === 'prop') continue;
-        if (Math.hypot(blk.x - target.x, blk.y - target.y) < 110) continue; // Target's own cover is fine
-        const isHardBlocker = blk.isStatic || blk.isLandscape || blk.material === 'steel' || blk.material === 'brick';
+      const segMinX = prevRayPt.x < pt.x ? prevRayPt.x : pt.x;
+      const segMaxX = prevRayPt.x > pt.x ? prevRayPt.x : pt.x;
+      const segMinY = prevRayPt.y < pt.y ? prevRayPt.y : pt.y;
+      const segMaxY = prevRayPt.y > pt.y ? prevRayPt.y : pt.y;
+      for (let bIdx = 0; bIdx < solidBlocks.length; bIdx++) {
+        const sb = solidBlocks[bIdx];
+        if (sb.maxX < segMinX || sb.minX > segMaxX || sb.maxY < segMinY || sb.minY > segMaxY) {
+          continue;
+        }
+        const blk = sb.blk;
+        const dxT = blk.x - target.x;
+        const dyT = blk.y - target.y;
+        if (dxT * dxT + dyT * dyT < 12100) continue; // Target's own cover (<110px) is fine
         const hit = raycastSegmentAgainstOBB(prevRayPt, pt, blk, blk.w, blk.h, blk.angle, 14);
         if (hit) {
-          if (isHardBlocker) {
+          if (sb.isHardBlocker) {
             // Breachers (mole/boulder) can punch through non-static brick; only static/landscape/steel hard-blocks them
             if (isBreacher && !blk.isStatic && !blk.isLandscape && blk.material === 'brick') {
               softPenalty += 12;
@@ -481,6 +520,7 @@ export function planSmartAiShot(ctx: AiWorldContext): AiShotPlan {
   // Sort candidates and inspect top 5 (casual picks more widely)
   candidates.sort((a, b) => b.score - a.score);
   const poolSize = ctx.difficulty === 'casual' ? Math.min(6, candidates.length) : Math.min(5, candidates.length);
+  const solidBlocks = buildSolidBlockBroadphase(ctx.blocks);
 
   let bestPlan: AiShotPlan | null = null;
   let bestScore = -Infinity;
@@ -522,7 +562,7 @@ export function planSmartAiShot(ctx: AiWorldContext): AiShotPlan {
         ctx.gravityMult,
         ft
       );
-      const evalRes = scoreCandidateArc(ctx, pull, aimTarget);
+      const evalRes = scoreCandidateArc(ctx, pull, aimTarget, solidBlocks);
       let total = cand.score - evalRes.minDist * 0.28 - evalRes.softPenalty;
       if (evalRes.blockedEarly) total -= 65;
       if (evalRes.selfRisk) total -= 165;

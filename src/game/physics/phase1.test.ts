@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   MATERIAL_PROPS,
   MATTER_COLLISION_VEL_SCALE,
+  PROP_OVERRIDES,
   computeNormalizedCollisionRelSpeed,
   getBlockInitialHp,
   getMaterialBlastOcclusion,
@@ -349,4 +350,148 @@ test('Phase 1 (Wave 2A): Hybrid Fire burn/extinguish, Conductive Steel Grid, Cha
     'Shocked steel girders must set electrified=true in WorldSnapshot'
   );
   steelSim.destroy();
+});
+
+test('Phase 1 (Stability): zero idle self-destruction over 10-30s on procedural/tall/glass_facades seeds, calm couches & safe sleep-wake collapse', () => {
+  assert.ok(
+    (PROP_OVERRIDES.couch?.restitution ?? 1) <= 0.25,
+    'Idle couch restitution must stay low (<=0.25) so couches never spontaneously jump/flip'
+  );
+
+  const stressCases = [
+    {
+      label: 'PROC-STRESS-11 (1200t, 0 mutators)',
+      ticks: 1200,
+      opts: {
+        aiTeams: { left: false, right: false },
+        worldMode: 'procedural' as const,
+        worldSeed: 'PROC-STRESS-11',
+      },
+    },
+    {
+      label: 'PROC-STRESS-30 (1200t, glass_facades)',
+      ticks: 1200,
+      opts: {
+        aiTeams: { left: false, right: false },
+        worldMode: 'procedural' as const,
+        worldSeed: 'PROC-STRESS-30',
+        mutators: ['glass_facades' as const],
+      },
+    },
+    {
+      label: 'titan_skyscraper (3600t, plain)',
+      ticks: 3600,
+      opts: {
+        aiTeams: { left: false, right: false },
+        leftMapOverride: 'titan_skyscraper' as const,
+        rightMapOverride: 'titan_skyscraper' as const,
+        worldSeed: 'REGR-TITAN-PLAIN',
+      },
+    },
+    {
+      label: 'titan_skyscraper (3600t, glass_facades)',
+      ticks: 3600,
+      opts: {
+        aiTeams: { left: false, right: false },
+        leftMapOverride: 'titan_skyscraper' as const,
+        rightMapOverride: 'titan_skyscraper' as const,
+        worldSeed: 'REGR-TITAN-GF',
+        mutators: ['glass_facades' as const],
+      },
+    },
+    {
+      label: 'mega_skyscraper (3600t, glass_facades)',
+      ticks: 3600,
+      opts: {
+        aiTeams: { left: false, right: false },
+        leftMapOverride: 'mega_skyscraper' as const,
+        rightMapOverride: 'mega_skyscraper' as const,
+        worldSeed: 'REGR-MEGA-GF',
+        mutators: ['glass_facades' as const],
+      },
+    },
+  ];
+
+  for (const c of stressCases) {
+    const sim = new NeighborhoodSimulation(c.opts);
+    const start = sim.getSnapshot();
+    let jointSnaps = 0;
+    for (let t = 0; t < c.ticks; t++) {
+      sim.stepFixed();
+      for (const evt of sim.drainEvents()) {
+        if (evt.type === 'joint_snap') jointSnaps += 1;
+      }
+    }
+    const end = sim.getSnapshot();
+    assert.equal(end.hud.leftIntegrityPct, 100, `${c.label}: left integrity must remain 100%`);
+    assert.equal(end.hud.rightIntegrityPct, 100, `${c.label}: right integrity must remain 100%`);
+    assert.equal(end.blocks.length, start.blocks.length, `${c.label}: zero blocks may break or vanish at idle`);
+    assert.equal(
+      end.neighbors.filter((n) => !n.alive).length,
+      0,
+      `${c.label}: zero neighbors may die at idle`
+    );
+    assert.equal(jointSnaps, 0, `${c.label}: zero idle joint_snap events allowed`);
+
+    for (const blk of end.blocks) {
+      if (blk.propKind === 'couch') {
+        assert.ok(
+          Math.abs(blk.angle) < 0.15,
+          `${c.label}: couch ${blk.id} must not flip at idle (angle=${blk.angle.toFixed(3)})`
+        );
+      }
+    }
+
+    const simBlocks = Array.from(
+      (sim as unknown as { blocks: Map<string, { isStatic?: boolean; body: { isSleeping: boolean } }> }).blocks.values()
+    ).filter((b) => !b.isStatic);
+    const sleepingCount = simBlocks.filter((b) => b.body.isSleeping).length;
+    assert.ok(
+      sleepingCount >= Math.floor(simBlocks.length * 0.75),
+      `${c.label}: settled idle house must enter Matter.js sleep (${sleepingCount}/${simBlocks.length})`
+    );
+    sim.destroy();
+  }
+
+  // Sleep-wake collapse safety: breaking support under a sleeping house must wake its team while keeping the rival house asleep!
+  const wakeSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    leftMapOverride: 'mega_skyscraper',
+    rightMapOverride: 'mega_skyscraper',
+    worldSeed: 'WAKE-SAFETY-1',
+    powerUpsMode: 'off',
+  });
+  for (let t = 0; t < 360; t++) wakeSim.stepFixed();
+  const wakeAny = wakeSim as unknown as {
+    blocks: Map<
+      string,
+      { id: string; team: string; isStatic?: boolean; propKind?: string; hp: number; body: { isSleeping: boolean; position: { x: number; y: number } } }
+    >;
+    damageBlock: (blk: unknown, dmg: number, pt?: { x: number; y: number }) => void;
+  };
+  const leftBefore = Array.from(wakeAny.blocks.values()).filter((b) => b.team === 'left' && !b.isStatic);
+  const rightBefore = Array.from(wakeAny.blocks.values()).filter((b) => b.team === 'right' && !b.isStatic);
+  assert.ok(rightBefore.every((b) => b.body.isSleeping), 'Right house must be fully asleep before hit');
+  assert.ok(leftBefore.every((b) => b.body.isSleeping), 'Left house must be fully asleep before hit');
+
+  // Destroy a right-house ground-floor column directly
+  const rightGroundCol = rightBefore
+    .filter((b) => b.propKind === undefined)
+    .sort((a, b) => b.body.position.y - a.body.position.y)[0];
+  assert.ok(rightGroundCol);
+  wakeAny.damageBlock(rightGroundCol, rightGroundCol.hp + 999, rightGroundCol.body.position);
+
+  const rightAwakeNow = Array.from(wakeAny.blocks.values()).filter(
+    (b) => b.team === 'right' && !b.isStatic && !b.body.isSleeping
+  ).length;
+  const leftStillSleeping = Array.from(wakeAny.blocks.values()).filter(
+    (b) => b.team === 'left' && !b.isStatic && b.body.isSleeping
+  ).length;
+  assert.ok(rightAwakeNow > 0, 'Destroying a right support column must immediately wake right-house blocks');
+  assert.equal(
+    leftStillSleeping,
+    leftBefore.length,
+    'Untouched opposite house must stay asleep when rival house is hit'
+  );
+  wakeSim.destroy();
 });

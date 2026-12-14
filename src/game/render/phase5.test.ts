@@ -30,6 +30,7 @@ import { NeighborhoodSimulation } from '../simulation.ts';
 import type { MatchStats, WorldSnapshot } from '../types.ts';
 import {
   computeAimFirstHit,
+  computeAimFirstHitCached,
   computeLastShotGhostTrajectory,
 } from './drawExtras.ts';
 import {
@@ -916,4 +917,311 @@ test('Phase G4: SpeechBubbleSlot pooling, 12 new gameplay FX & audio synths, gho
   assert.equal(renderer.getHoveredNeighbor(), 'left_2');
   renderer.resetCameraImmediate(makeMockSnapshot());
   assert.equal(renderer.getHoveredNeighbor(), null);
+});
+
+test('Perf: Canvas2D draw-call budget, offscreen wallpaper cache, sightline memoization, and WebAudio zero-leak bus pool', () => {
+  // 1. Counting Canvas2D proxy verifying drastic reduction in clips, gradients, and total draw calls on Epic 244-block maps
+  const makeMockCtx = () => {
+    const counts: Record<string, number> = {};
+    const inc = (k: string) => {
+      counts[k] = (counts[k] ?? 0) + 1;
+    };
+    const fakeGrad = { addColorStop: () => {} };
+    const noop = (k: string) => () => inc(k);
+    const ctx = {
+      save: noop('save'),
+      restore: noop('restore'),
+      translate: noop('translate'),
+      rotate: noop('rotate'),
+      scale: noop('scale'),
+      beginPath: noop('beginPath'),
+      closePath: noop('closePath'),
+      moveTo: noop('moveTo'),
+      lineTo: noop('lineTo'),
+      quadraticCurveTo: noop('qCurve'),
+      bezierCurveTo: noop('bCurve'),
+      arc: noop('arc'),
+      ellipse: noop('ellipse'),
+      rect: noop('rect'),
+      roundRect: noop('roundRect'),
+      fill: noop('fill'),
+      stroke: noop('stroke'),
+      fillRect: noop('fillRect'),
+      strokeRect: noop('strokeRect'),
+      clearRect: noop('clearRect'),
+      drawImage: noop('drawImage'),
+      clip: noop('clip'),
+      setLineDash: noop('setLineDash'),
+      fillText: noop('fillText'),
+      strokeText: noop('strokeText'),
+      createLinearGradient: () => {
+        inc('linGrad');
+        return fakeGrad;
+      },
+      createRadialGradient: () => {
+        inc('radGrad');
+        return fakeGrad;
+      },
+      measureText: (t: string) => {
+        inc('measureText');
+        return { width: (t?.length ?? 0) * 7 };
+      },
+      setTransform: noop('setTransform'),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      globalAlpha: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    };
+    const reset = () => {
+      for (const k of Object.keys(counts)) delete counts[k];
+    };
+    return { ctx: ctx as unknown as CanvasRenderingContext2D, counts, reset };
+  };
+
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: true },
+    worldMode: 'templates',
+    leftMapOverride: 'mega_skyscraper',
+    rightMapOverride: 'colossal_citadel',
+  });
+  for (let i = 0; i < 60; i++) sim.stepFixed();
+  const snap = sim.getSnapshot(1);
+  const origin = sim.getActiveShooterOrigin();
+  const aimSnap: WorldSnapshot = {
+    ...snap,
+    aim: {
+      team: 'left',
+      shooterId: snap.hud.activeNeighborId,
+      origin,
+      pull: { x: -175, y: 105 },
+      weapon: 'cow',
+      active: true,
+    },
+  };
+
+  const renderer = new GameRenderer();
+  const pool = new ParticlePool();
+  renderer.resetCameraImmediate(aimSnap);
+  renderer.focusPreset('overview', aimSnap);
+  renderer.updateCamera(0.016, 1920, 1080, aimSnap, false, 1.0, 0.016);
+  const { ctx, counts, reset } = makeMockCtx();
+
+  // Warmup sky/haze/span caches, then measure steady aiming frame
+  renderer.render(ctx, 1920, 1080, aimSnap, pool, 1.0, false);
+  reset();
+  renderer.render(ctx, 1920, 1080, aimSnap, pool, 1.016, false);
+
+  const totalCalls = Object.values(counts).reduce((a, b) => a + b, 0);
+  assert.equal(counts.clip ?? 0, 0, `Expected 0 ctx.clip() calls on Epic render, got ${counts.clip ?? 0}`);
+  assert.ok((counts.linGrad ?? 0) <= 2, `Expected <= 2 createLinearGradient calls/frame, got ${counts.linGrad ?? 0}`);
+  assert.ok((counts.radGrad ?? 0) <= 3, `Expected <= 3 createRadialGradient calls/frame, got ${counts.radGrad ?? 0}`);
+  assert.ok(totalCalls < 12000, `Expected batched direct Epic frame < 12,000 calls (was 27,248), got ${totalCalls}`);
+
+  // 1b. Browser Offscreen Wallpaper Bitmap Cache: verifies 2 house blits via drawImage + huge further call reduction
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  let offscreenCanvasesCreated = 0;
+  (globalThis as { document?: unknown }).document = {
+    createElement: (tag: string) => {
+      if (tag === 'canvas') {
+        offscreenCanvasesCreated += 1;
+        const off = makeMockCtx();
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => off.ctx,
+        };
+      }
+      return {};
+    },
+  };
+  try {
+    const browserRenderer = new GameRenderer();
+    browserRenderer.resetCameraImmediate(aimSnap);
+    browserRenderer.focusPreset('overview', aimSnap);
+    browserRenderer.updateCamera(0.016, 1920, 1080, aimSnap, false, 1.0, 0.016);
+    const bCtx = makeMockCtx();
+    // Frame 1 bakes left & right offscreen house bitmaps
+    browserRenderer.render(bCtx.ctx, 1920, 1080, aimSnap, pool, 1.0, false);
+    assert.ok(offscreenCanvasesCreated >= 2, `Expected >= 2 offscreen wallpaper canvases baked, got ${offscreenCanvasesCreated}`);
+    const bakedCountAfterFrame1 = offscreenCanvasesCreated;
+    // Frame 2 reuses cached offscreen bitmaps with 0 rebakes and >= 2 drawImage blits
+    bCtx.reset();
+    browserRenderer.render(bCtx.ctx, 1920, 1080, aimSnap, pool, 1.016, false);
+    const cachedTotalCalls = Object.values(bCtx.counts).reduce((a, b) => a + b, 0);
+    assert.equal(offscreenCanvasesCreated, bakedCountAfterFrame1, 'Steady frame must not rebake offscreen wallpaper canvases');
+    assert.ok((bCtx.counts.drawImage ?? 0) >= 2, `Expected >= 2 offscreen wallpaper drawImage blits, got ${bCtx.counts.drawImage ?? 0}`);
+    assert.equal(bCtx.counts.clip ?? 0, 0, `Expected 0 ctx.clip() on offscreen-cached Epic frame`);
+    assert.ok(
+      (bCtx.counts.linGrad ?? 0) <= 2,
+      `Expected <= 2 createLinearGradient on steady offscreen-cached Epic frame (was 113), got ${bCtx.counts.linGrad ?? 0}`,
+    );
+    assert.ok(
+      (bCtx.counts.radGrad ?? 0) <= 3,
+      `Expected <= 3 createRadialGradient on steady offscreen-cached Epic frame (was 9), got ${bCtx.counts.radGrad ?? 0}`,
+    );
+    assert.ok(
+      cachedTotalCalls < 7800,
+      `Expected offscreen-cached Epic frame < 7,800 calls (was 27,248), got ${cachedTotalCalls}`,
+    );
+    assert.ok(
+      cachedTotalCalls < totalCalls,
+      `Expected offscreen-cached Epic frame (${cachedTotalCalls}) to use fewer calls than direct fallback (${totalCalls})`,
+    );
+  } finally {
+    if (prevDocument === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
+  }
+
+  // 2. Sightline memoization: identical inputs reuse cached object; changing pull/structureVersion recomputes
+  const { velocity } = computeSlingshotVelocity(aimSnap.aim!.pull, 'cow');
+  const m1 = computeAimFirstHitCached(origin, velocity, 2.5, 'cow', 1, 'left', aimSnap);
+  const m2 = computeAimFirstHitCached(origin, velocity, 2.5, 'cow', 1, 'left', aimSnap);
+  assert.strictEqual(m1, m2, 'Stationary aiming must reuse memoized sightline result');
+  const m3 = computeAimFirstHitCached(origin, velocity, 2.5, 'cow', 1, 'left', {
+    ...aimSnap,
+    structureVersion: (aimSnap.structureVersion ?? 1) + 1,
+  });
+  assert.notStrictEqual(m1, m3, 'Structure version change must invalidate sightline memo');
+  // Enemy Room-Hop displacement must invalidate sightline memo even without structureVersion change
+  const m4 = computeAimFirstHitCached(origin, velocity, 2.5, 'cow', 1, 'left', {
+    ...aimSnap,
+    neighbors: aimSnap.neighbors.map((n) => (n.team === 'right' ? { ...n, x: n.x + 120, y: n.y - 80 } : n)),
+  });
+  assert.notStrictEqual(m1, m4, 'Enemy neighbor movement (e.g. Room-Hop) must invalidate sightline memo');
+  // Warp portal coordinate change must invalidate sightline memo
+  const m5 = computeAimFirstHitCached(origin, velocity, 2.5, 'cow', 1, 'left', {
+    ...aimSnap,
+    arenaGadgets: [
+      {
+        id: 'portal_a',
+        kind: 'portal',
+        x: 1850,
+        y: 820,
+        radius: 42,
+        color: '#a855f7',
+        pairId: 'portal_b',
+      },
+      {
+        id: 'portal_b',
+        kind: 'portal',
+        x: 2450,
+        y: 620,
+        radius: 42,
+        color: '#22d3ee',
+        pairId: 'portal_a',
+      },
+    ],
+  });
+  assert.notStrictEqual(m1, m5, 'Portal placement/coordinate change must invalidate sightline memo');
+  sim.destroy();
+
+  // 3. WebAudio zero-leak bus pool & shared WaveShaperNode verification
+  let pannersCreated = 0;
+  let shapersCreated = 0;
+  const makeParam = () => ({
+    setValueAtTime: () => {},
+    linearRampToValueAtTime: () => {},
+    exponentialRampToValueAtTime: () => {},
+    setTargetAtTime: () => {},
+  });
+  const makeNode = () => ({
+    connect: () => {},
+    disconnect: () => {},
+    gain: makeParam(),
+    pan: makeParam(),
+    frequency: makeParam(),
+    Q: makeParam(),
+    threshold: makeParam(),
+    knee: makeParam(),
+    ratio: makeParam(),
+    attack: makeParam(),
+    release: makeParam(),
+    start: () => {},
+    stop: () => {},
+    onended: null as null | (() => void),
+    type: 'sine',
+    curve: null,
+    oversample: 'none',
+    buffer: null,
+    loop: false,
+  });
+
+  class MockAudioContext {
+    public state = 'running';
+    public currentTime = 1.0;
+    public sampleRate = 44100;
+    public destination = makeNode();
+    public resume() {
+      return Promise.resolve();
+    }
+    public close() {
+      return Promise.resolve();
+    }
+    public createDynamicsCompressor() {
+      return makeNode();
+    }
+    public createGain() {
+      return makeNode();
+    }
+    public createConvolver() {
+      return makeNode();
+    }
+    public createBiquadFilter() {
+      return makeNode();
+    }
+    public createStereoPanner() {
+      pannersCreated += 1;
+      return makeNode();
+    }
+    public createWaveShaper() {
+      shapersCreated += 1;
+      return makeNode();
+    }
+    public createOscillator() {
+      return makeNode();
+    }
+    public createBufferSource() {
+      return makeNode();
+    }
+    public createBuffer(_ch: number, len: number) {
+      return {
+        duration: len / this.sampleRate,
+        getChannelData: () => new Float32Array(len),
+      };
+    }
+  }
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = { AudioContext: MockAudioContext };
+  try {
+    const audio = new SoundEngine();
+    audio.unlock();
+    assert.equal(pannersCreated, 9, 'initAudioGraph must pre-build fixed 9-slot stereo panner pool');
+    assert.equal(shapersCreated, 1, 'initAudioGraph must pre-build 1 shared WaveShaperNode');
+
+    for (let i = 0; i < 30; i++) {
+      audio.playEvent({ type: 'explosion', x: 400 + i * 110, y: 1000, radius: 160, intensity: 1.1 });
+      audio.playEvent({ type: 'wood_break', x: 600 + i * 90, y: 1100 });
+      audio.playEvent({ type: 'steel_conduct', x: 2200, y: 1000 });
+      audio.playUiClick();
+      audio.playStretch(0.5, 1000);
+    }
+    assert.equal(pannersCreated, 9, 'Playing 150 sounds must allocate 0 additional StereoPannerNodes');
+    assert.equal(shapersCreated, 1, 'Playing 30 explosions must allocate 0 additional WaveShaperNodes');
+    audio.dispose();
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
 });
