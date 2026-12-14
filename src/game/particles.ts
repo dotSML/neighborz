@@ -1,5 +1,5 @@
 import { GROUND_Y } from './constants.ts';
-import type { ProjectileState, SimEvent } from './types.ts';
+import type { ProjectileState, SimEvent, TeamId } from './types.ts';
 
 export interface ParticleSlot {
   active: boolean;
@@ -64,6 +64,18 @@ export interface BoltSlot {
   seed: number;
 }
 
+export interface SpeechBubbleSlot {
+  active: boolean;
+  neighborId?: string;
+  x: number;
+  y: number;
+  text: string;
+  team?: TeamId;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
 /**
  * Zero-GC pre-allocated visual FX pool for smooth 120fps rendering.
  */
@@ -73,20 +85,30 @@ export class ParticlePool {
   public readonly callouts: CalloutSlot[];
   public readonly bolts: BoltSlot[];
   public readonly flashes: FlashSlot[];
+  public readonly speechBubbles: SpeechBubbleSlot[];
   private pCursor = 0;
   private rCursor = 0;
   private cCursor = 0;
   private bCursor = 0;
   private fCursor = 0;
+  private sbCursor = 0;
   private trailAccum = 0;
   private trailTick = 0;
 
-  constructor(maxParticles = 900, maxRings = 48, maxCallouts = 40, maxBolts = 24, maxFlashes = 20) {
+  constructor(
+    maxParticles = 900,
+    maxRings = 48,
+    maxCallouts = 40,
+    maxBolts = 24,
+    maxFlashes = 20,
+    maxSpeechBubbles = 3
+  ) {
     const safeP = Math.max(maxParticles, 900);
     const safeR = Math.max(maxRings, 48);
     const safeC = Math.max(maxCallouts, 40);
     const safeB = Math.max(maxBolts, 24);
     const safeF = Math.max(maxFlashes, 20);
+    const safeSB = Math.max(1, Math.min(3, Math.round(maxSpeechBubbles)));
     this.particles = Array.from({ length: safeP }, () => ({
       active: false,
       x: 0,
@@ -149,6 +171,18 @@ export class ParticlePool {
       coreColor: '#ffffff',
       rimColor: '#fb923c',
     }));
+
+    this.speechBubbles = Array.from({ length: safeSB }, () => ({
+      active: false,
+      neighborId: undefined,
+      x: 0,
+      y: 0,
+      text: '',
+      team: undefined,
+      color: '#fff8eb',
+      life: 0,
+      maxLife: 1.35,
+    }));
   }
 
   public clear(): void {
@@ -157,6 +191,7 @@ export class ParticlePool {
     for (const c of this.callouts) c.active = false;
     for (const b of this.bolts) b.active = false;
     for (const f of this.flashes) f.active = false;
+    for (const sb of this.speechBubbles) sb.active = false;
     this.trailAccum = 0;
   }
 
@@ -305,10 +340,94 @@ export class ParticlePool {
     slot.seed = Math.random() * 1000;
   }
 
+  public spawnSpeechBubble(
+    x: number,
+    y: number,
+    text: string,
+    opts?: { neighborId?: string; team?: TeamId; color?: string; maxLife?: number }
+  ): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const maxLife = opts?.maxLife ?? 1.35;
+    let chosenIdx = -1;
+
+    // Update existing bubble on the same neighbor so one character never stacks overlapping bubbles
+    if (opts?.neighborId) {
+      for (let i = 0; i < this.speechBubbles.length; i++) {
+        const s = this.speechBubbles[i];
+        if (s.active && s.neighborId === opts.neighborId) {
+          chosenIdx = i;
+          break;
+        }
+      }
+    }
+    if (chosenIdx === -1) {
+      for (let i = 0; i < this.speechBubbles.length; i++) {
+        const idx = (this.sbCursor + i) % this.speechBubbles.length;
+        if (!this.speechBubbles[idx].active) {
+          chosenIdx = idx;
+          break;
+        }
+      }
+    }
+    if (chosenIdx === -1) {
+      // Overwrite oldest (lowest remaining life) bubble
+      let lowestLife = Infinity;
+      for (let i = 0; i < this.speechBubbles.length; i++) {
+        if (this.speechBubbles[i].life < lowestLife) {
+          lowestLife = this.speechBubbles[i].life;
+          chosenIdx = i;
+        }
+      }
+      if (chosenIdx === -1) chosenIdx = this.sbCursor;
+    }
+
+    this.sbCursor = (chosenIdx + 1) % this.speechBubbles.length;
+    const slot = this.speechBubbles[chosenIdx];
+    slot.active = true;
+    slot.neighborId = opts?.neighborId;
+    slot.x = x;
+    slot.y = y;
+    slot.text = trimmed;
+    slot.team = opts?.team;
+    slot.color = opts?.color ?? '#fff8eb';
+    slot.life = maxLife;
+    slot.maxLife = maxLife;
+  }
+
   public emitFromEvent(evt: SimEvent): void {
+    if (evt.type === 'speech_bark') {
+      if (evt.text) {
+        this.spawnSpeechBubble(evt.x, evt.y, evt.text, {
+          neighborId: evt.neighborId,
+          team: evt.team,
+          color: evt.color ?? '#fff8eb',
+          maxLife: 1.35,
+        });
+      }
+      return;
+    }
+
     if (evt.text && evt.type !== 'impact_clack') {
-      const isHigh = evt.type === 'ko' || evt.type === 'victory';
-      const isMed = evt.type === 'wmd_unlock' || evt.type === 'anomaly_start' || evt.type === 'storm_strike';
+      const isHigh =
+        evt.type === 'ko' ||
+        evt.type === 'victory' ||
+        evt.type === 'hype_ready' ||
+        evt.type === 'last_stand' ||
+        evt.type === 'trick_shot' ||
+        evt.type === 'volcano_erupt';
+      const isMed =
+        evt.type === 'wmd_unlock' ||
+        evt.type === 'anomaly_start' ||
+        evt.type === 'storm_strike' ||
+        evt.type === 'supply_drop' ||
+        evt.type === 'neighbor_glass_crash';
+      const highScale =
+        evt.type === 'hype_ready' || evt.type === 'last_stand'
+          ? 1.42
+          : evt.type === 'trick_shot' || evt.type === 'volcano_erupt'
+            ? 1.34
+            : 1.28;
       this.spawnCallout(
         evt.x,
         evt.y,
@@ -316,7 +435,7 @@ export class ParticlePool {
         evt.color ?? '#ffffff',
         isHigh ? 1.55 : isMed ? 1.25 : 1.02,
         isHigh ? 2 : isMed ? 1 : 0,
-        isHigh ? 1.28 : isMed ? 1.12 : 1.0
+        isHigh ? highScale : isMed ? 1.14 : 1.0
       );
     }
 
@@ -1478,6 +1597,241 @@ export class ParticlePool {
         }
         break;
       }
+      case 'fire_ignite': {
+        this.spawnRing(evt.x, evt.y, 56, 0.26, '#fb923c');
+        this.spawnFlash(evt.x, evt.y, 52, 0.1, '#fef08a', '#f97316');
+        for (let i = 0; i < 14; i++) {
+          const a = -Math.PI + Math.random() * Math.PI;
+          const sp = 55 + Math.random() * 145;
+          const isSmoke = i >= 10;
+          this.spawnParticle(
+            evt.x + (Math.random() - 0.5) * 18,
+            evt.y + (Math.random() - 0.5) * 10,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 45,
+            isSmoke ? 8 + Math.random() * 5 : 4 + Math.random() * 3.5,
+            isSmoke ? 0.55 + Math.random() * 0.25 : 0.38 + Math.random() * 0.24,
+            isSmoke ? '#475569' : i % 3 === 0 ? '#fef08a' : i % 2 === 0 ? '#f97316' : '#ef4444',
+            isSmoke ? 'smoke' : 'spark',
+            isSmoke ? -65 : -90
+          );
+        }
+        break;
+      }
+      case 'fire_spread': {
+        const fx = evt.fromX ?? evt.x;
+        const fy = evt.fromY ?? evt.y;
+        this.spawnRing(evt.x, evt.y, 42, 0.22, '#f97316');
+        for (let i = 0; i < 10; i++) {
+          const t = i / 10;
+          const px = fx + (evt.x - fx) * t + (Math.random() - 0.5) * 12;
+          const py = fy + (evt.y - fy) * t + (Math.random() - 0.5) * 12;
+          this.spawnParticle(
+            px,
+            py,
+            (evt.x - fx) * 0.8 + (Math.random() - 0.5) * 55,
+            (evt.y - fy) * 0.8 - 55 - Math.random() * 45,
+            3.8 + Math.random() * 3,
+            0.4 + Math.random() * 0.24,
+            i % 2 === 0 ? '#fb923c' : '#fde047',
+            'spark',
+            -70
+          );
+        }
+        break;
+      }
+      case 'steel_conduct': {
+        const sx = evt.fromX ?? evt.x;
+        const sy = evt.fromY ?? evt.y - 24;
+        this.spawnBolt(sx, sy, evt.x, evt.y, '#38bdf8', 0.36);
+        this.spawnBolt(sx, sy, evt.x, evt.y, '#e0f2fe', 0.24);
+        this.spawnRing(evt.x, evt.y, 58, 0.24, '#38bdf8');
+        this.spawnFlash(evt.x, evt.y, 48, 0.09, '#ffffff', '#38bdf8');
+        for (let i = 0; i < 12; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 110 + Math.random() * 210;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 40,
+            3.6 + Math.random() * 3,
+            0.3 + Math.random() * 0.18,
+            i % 2 === 0 ? '#7dd3fc' : '#ffffff',
+            'spark',
+            180
+          );
+        }
+        break;
+      }
+      case 'volcano_erupt': {
+        this.spawnFlash(evt.x, evt.y, 165, 0.18, '#fef08a', '#ef4444');
+        this.spawnRing(evt.x, evt.y, 160, 0.48, '#f97316');
+        this.spawnRing(evt.x, evt.y, 102, 0.34, '#fde047');
+        for (let i = 0; i < 30; i++) {
+          const isAsh = i >= 20;
+          const a = -Math.PI * 0.88 + Math.random() * Math.PI * 0.76;
+          const sp = isAsh ? 80 + Math.random() * 140 : 190 + Math.random() * 360;
+          this.spawnParticle(
+            evt.x + (Math.random() - 0.5) * 32,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 110,
+            isAsh ? 14 + Math.random() * 10 : 5.5 + Math.random() * 5,
+            isAsh ? 0.78 + Math.random() * 0.35 : 0.55 + Math.random() * 0.35,
+            isAsh ? '#334155' : i % 3 === 0 ? '#fef08a' : i % 2 === 0 ? '#f97316' : '#dc2626',
+            isAsh ? 'smoke' : i % 4 === 0 ? 'shard' : 'spark',
+            isAsh ? -55 : 540
+          );
+        }
+        break;
+      }
+      case 'neighbor_glass_crash': {
+        const baseAngle = Math.atan2(evt.vy ?? 0, evt.vx ?? 1);
+        this.spawnRing(evt.x, evt.y, 68, 0.25, '#7dd3fc');
+        this.spawnFlash(evt.x, evt.y, 56, 0.08, '#ffffff', '#38bdf8');
+        for (let i = 0; i < 22; i++) {
+          const a = baseAngle + (Math.random() - 0.5) * 1.4;
+          const sp = 140 + Math.random() * 280;
+          this.spawnParticle(
+            evt.x + (Math.random() - 0.5) * 14,
+            evt.y + (Math.random() - 0.5) * 18,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 55,
+            5 + Math.random() * 5.5,
+            0.55 + Math.random() * 0.35,
+            i % 3 === 0 ? '#ffffff' : i % 2 === 0 ? '#7dd3fc' : '#bae6fd',
+            'shard',
+            620
+          );
+        }
+        break;
+      }
+      case 'room_hop': {
+        const fx = evt.fromX ?? evt.x;
+        const fy = evt.fromY ?? evt.y;
+        this.spawnRing(fx, fy, 44, 0.22, '#e2e8f0');
+        this.spawnRing(evt.x, evt.y, 56, 0.28, '#38bdf8');
+        for (let i = 0; i < 12; i++) {
+          const t = i / 12;
+          const px = fx + (evt.x - fx) * t;
+          const py = fy + (evt.y - fy) * t - Math.sin(t * Math.PI) * 32;
+          this.spawnParticle(
+            px,
+            py,
+            (Math.random() - 0.5) * 55,
+            -25 - Math.random() * 35,
+            i % 2 === 0 ? 7 : 4.2,
+            0.35 + Math.random() * 0.2,
+            i % 2 === 0 ? '#e0f2fe' : '#38bdf8',
+            i % 2 === 0 ? 'smoke' : 'spark',
+            -20
+          );
+        }
+        break;
+      }
+      case 'neighbor_brace': {
+        this.spawnRing(evt.x, evt.y, 64, 0.34, '#38bdf8');
+        this.spawnRing(evt.x, evt.y, 44, 0.24, '#fef08a');
+        for (let i = 0; i < 14; i++) {
+          const a = (Math.PI * 2 * i) / 14;
+          this.spawnParticle(
+            evt.x + Math.cos(a) * 22,
+            evt.y + Math.sin(a) * 22,
+            Math.cos(a) * 55,
+            Math.sin(a) * 55 - 45,
+            4.2,
+            0.42,
+            i % 2 === 0 ? '#7dd3fc' : '#fde047',
+            'spark',
+            -35
+          );
+        }
+        break;
+      }
+      case 'hype_ready': {
+        this.spawnFlash(evt.x, evt.y, 130, 0.14, '#ffffff', '#facc15');
+        this.spawnRing(evt.x, evt.y, 140, 0.45, '#facc15');
+        this.spawnRing(evt.x, evt.y, 94, 0.32, '#f97316');
+        const palette = ['#facc15', '#f97316', '#ffffff', '#38bdf8', '#ec4899'];
+        for (let i = 0; i < 24; i++) {
+          const a = (Math.PI * 2 * i) / 24 + (Math.random() - 0.5) * 0.2;
+          const sp = 110 + Math.random() * 230;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 90,
+            5.5 + Math.random() * 4,
+            0.65 + Math.random() * 0.35,
+            palette[i % palette.length],
+            i % 3 === 0 ? 'shard' : 'spark',
+            260
+          );
+        }
+        break;
+      }
+      case 'last_stand': {
+        this.spawnFlash(evt.x, evt.y, 118, 0.14, '#fef08a', '#ef4444');
+        this.spawnRing(evt.x, evt.y, 128, 0.46, '#ef4444');
+        this.spawnRing(evt.x, evt.y, 82, 0.34, '#facc15');
+        for (let i = 0; i < 22; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 95 + Math.random() * 200;
+          this.spawnParticle(
+            evt.x + (Math.random() - 0.5) * 20,
+            evt.y + (Math.random() - 0.5) * 20,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 110,
+            5 + Math.random() * 4,
+            0.55 + Math.random() * 0.35,
+            i % 2 === 0 ? '#facc15' : '#ef4444',
+            'spark',
+            -40
+          );
+        }
+        break;
+      }
+      case 'trick_shot': {
+        this.spawnRing(evt.x, evt.y, 98, 0.36, '#ec4899');
+        this.spawnRing(evt.x, evt.y, 62, 0.24, '#facc15');
+        for (let i = 0; i < 16; i++) {
+          const a = (Math.PI * 2 * i) / 16;
+          const sp = 95 + Math.random() * 170;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 55,
+            4.8 + Math.random() * 3.2,
+            0.48 + Math.random() * 0.25,
+            i % 3 === 0 ? '#ec4899' : i % 2 === 0 ? '#fde047' : '#38bdf8',
+            'spark',
+            140
+          );
+        }
+        break;
+      }
+      case 'supply_drop': {
+        this.spawnRing(evt.x, evt.y, 92, 0.4, '#facc15');
+        this.spawnRing(evt.x, evt.y, 58, 0.28, '#38bdf8');
+        for (let i = 0; i < 14; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 60 + Math.random() * 130;
+          this.spawnParticle(
+            evt.x,
+            evt.y,
+            Math.cos(a) * sp,
+            Math.sin(a) * sp - 35,
+            4.5 + Math.random() * 3,
+            0.55 + Math.random() * 0.25,
+            i % 2 === 0 ? '#fef08a' : '#7dd3fc',
+            'spark',
+            50
+          );
+        }
+        break;
+      }
       default:
         break;
     }
@@ -1776,6 +2130,15 @@ export class ParticlePool {
       f.life -= dt;
       if (f.life <= 0) {
         f.active = false;
+      }
+    }
+
+    for (let i = 0; i < this.speechBubbles.length; i++) {
+      const sb = this.speechBubbles[i];
+      if (!sb.active) continue;
+      sb.life -= dt;
+      if (sb.life <= 0) {
+        sb.active = false;
       }
     }
   }

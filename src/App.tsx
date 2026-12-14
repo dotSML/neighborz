@@ -1,14 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud, type HudCameraPreset } from './components/GameHud';
+import { GauntletModal } from './components/GauntletModal';
 import { MapRosterModal } from './components/MapRosterModal';
 import { DEFAULT_QUICK_MATCH_RULES, MatchSetupModal } from './components/MatchSetupModal';
+import { MutatorDraftModal } from './components/MutatorDraftModal';
 import { OnlineLobbyModal } from './components/OnlineLobbyModal';
 import { PhoneControllerOverlay } from './components/PhoneControllerOverlay';
-import { GameOverModal, PauseModal } from './components/StatusModals';
+import {
+  GameOverModal,
+  PauseModal,
+  type DailyResultSummary,
+  type GauntletResultSummary,
+  type SeriesResultSummary,
+} from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
 import { SoundEngine } from './game/audio';
 import { FIXED_DT } from './game/constants';
 import { CLASSIC_PARTY_MAP_IDS, HOUSE_MAP_ORDER } from './game/houseBlueprints';
+import {
+  getDailyChallengeSpec,
+  getDailyDateKey,
+  loadDailyBest,
+  recordDailyAttempt,
+  type DailyChallengeSpec,
+} from './game/modes/dailySeed';
+import {
+  GAUNTLET_STAGES,
+  getTotalGauntletStars,
+  loadGauntletProgress,
+  saveGauntletStageResult,
+} from './game/modes/gauntlet';
+import { rollMutatorDraftChoices, STREET_MUTATOR_ORDER, STREET_MUTATORS } from './game/modes/mutators';
 import { MultiplayerClient } from './game/network';
 import { ParticlePool } from './game/particles';
 import { generateRandomSeed, normalizeWorldSeed } from './game/proceduralWorld';
@@ -16,15 +38,23 @@ import { GameRenderer } from './game/renderer';
 import { sanitizeEnabledMaps, sanitizeWorldMode } from './game/rules';
 import { NeighborhoodSimulation } from './game/simulation';
 import type {
+  AiPersonalityId,
   AimPreview,
   AppScreen,
+  DailyBestRecord,
   GameMode,
+  GauntletStageRecord,
+  GauntletStageSpec,
   HouseMapId,
   HudSnapshot,
+  LandscapeFeatureId,
   MatchRulesConfig,
+  MatchSeriesState,
   MatchStats,
   RoomState,
   SimEvent,
+  SquadArchetypePreset,
+  StreetMutatorId,
   TeamId,
   TemplateMapId,
   Vec2,
@@ -33,6 +63,30 @@ import type {
   WorldSnapshot,
 } from './game/types';
 import { getNeighborSlingshotOrigin, useGameInput } from './hooks/useGameInput';
+
+type SessionMode = 'standard' | 'gauntlet' | 'daily';
+
+interface TacticalSimActions {
+  performRoomHop?: (team: TeamId, spotIndex?: number) => boolean;
+  performBrace?: (team: TeamId) => boolean;
+}
+
+const VALID_SQUAD_PRESETS = new Set<SquadArchetypePreset>([
+  'balanced',
+  'classic_core',
+  'trickshot',
+  'demolition',
+  'random_draft',
+]);
+
+const VALID_AI_PERSONALITIES = new Set<AiPersonalityId>([
+  'demolitionist',
+  'trickshot',
+  'pyromaniac',
+  'sharpshooter',
+]);
+
+const VALID_STREET_MUTATORS = new Set<StreetMutatorId>(STREET_MUTATOR_ORDER);
 
 const STORAGE_KEY_MAP_SETTINGS = 'neighbourhood_map_settings_v5';
 const STORAGE_KEY_MATCH_RULES = 'neighbourhood_match_rules_v1';
@@ -142,6 +196,21 @@ function loadSavedMatchRules(): MatchRulesConfig {
           typeof p.magnetBombEnabled === 'boolean'
             ? p.magnetBombEnabled
             : DEFAULT_QUICK_MATCH_RULES.magnetBombEnabled,
+        squadPreset:
+          typeof p.squadPreset === 'string' && VALID_SQUAD_PRESETS.has(p.squadPreset as SquadArchetypePreset)
+            ? (p.squadPreset as SquadArchetypePreset)
+            : (DEFAULT_QUICK_MATCH_RULES.squadPreset ?? 'balanced'),
+        seriesBestOf: p.seriesBestOf === 3 ? 3 : 1,
+        aiPersonality:
+          typeof p.aiPersonality === 'string' && VALID_AI_PERSONALITIES.has(p.aiPersonality as AiPersonalityId)
+            ? (p.aiPersonality as AiPersonalityId)
+            : undefined,
+        mutators: Array.isArray(p.mutators)
+          ? p.mutators.filter(
+              (m): m is StreetMutatorId =>
+                typeof m === 'string' && VALID_STREET_MUTATORS.has(m as StreetMutatorId)
+            )
+          : undefined,
       };
     }
   } catch {
@@ -196,8 +265,8 @@ function formatRulesSummary(r: MatchRulesConfig): string {
   const squad = `${r.teamSizeLeft}v${r.teamSizeRight}`;
   const order = r.turnOrder === 'pick' ? 'Pick' : 'Fixed';
   const wind = r.windMode === 'off' ? 'No Wind' : r.windMode === 'gentle' ? 'Gentle' : 'Chaotic';
-  const timer = r.turnTimeLimit <= 0 ? '∞' : `${r.turnTimeLimit}s`;
-  return `${squad} · ${order} · ${wind} · ${timer}`;
+  const tail = r.seriesBestOf === 3 ? 'Bo3' : r.turnTimeLimit <= 0 ? '∞' : `${r.turnTimeLimit}s`;
+  return `${squad} · ${order} · ${wind} · ${tail}`;
 }
 
 function hudSignature(h: HudSnapshot): string {
@@ -231,8 +300,28 @@ function hudSignature(h: HudSnapshot): string {
     h.activeAnomaly ? `${h.activeAnomaly.kind}:${h.activeAnomaly.turnsLeft}` : '',
     h.pendingSuperWeapon?.left ?? '',
     h.pendingSuperWeapon?.right ?? '',
-    h.leftNeighbors.map((n) => `${n.id}:${n.hp}:${n.shieldHp ?? 0}:${n.alive ? 1 : 0}:${n.signatureWeapon}`).join(','),
-    h.rightNeighbors.map((n) => `${n.id}:${n.hp}:${n.shieldHp ?? 0}:${n.alive ? 1 : 0}:${n.signatureWeapon}`).join(','),
+    h.tacticalTokens ? `${h.tacticalTokens.left}:${h.tacticalTokens.right}` : '',
+    h.hypeMeter ? `${Math.round(h.hypeMeter.left)}:${Math.round(h.hypeMeter.right)}` : '',
+    h.pendingStormX !== undefined && h.pendingStormX !== null ? Math.round(h.pendingStormX) : '',
+    h.aiPersonality ?? '',
+    h.turnRecap
+      ? `${h.turnRecap.team}:${h.turnRecap.turnNumber}:${h.turnRecap.damageDealt}:${h.turnRecap.blocksBroken}:${h.turnRecap.propsTriggered}:${h.turnRecap.kos}:${h.turnRecap.housePctLost}:${h.turnRecap.headline ?? ''}:${h.turnRecap.isMiss ? 1 : 0}`
+      : '',
+    h.liveCombo
+      ? `${h.liveCombo.blocks}:${h.liveCombo.props}:${h.liveCombo.damage}:${h.liveCombo.kos}`
+      : '',
+    h.leftNeighbors
+      .map(
+        (n) =>
+          `${n.id}:${n.hp}:${n.shieldHp ?? 0}:${n.alive ? 1 : 0}:${n.signatureWeapon}:${n.cooldownTurns ?? 0}:${n.bracedTurns ?? 0}:${n.lastStandActive ? 1 : 0}:${n.passiveId ?? ''}`
+      )
+      .join(','),
+    h.rightNeighbors
+      .map(
+        (n) =>
+          `${n.id}:${n.hp}:${n.shieldHp ?? 0}:${n.alive ? 1 : 0}:${n.signatureWeapon}:${n.cooldownTurns ?? 0}:${n.bracedTurns ?? 0}:${n.lastStandActive ? 1 : 0}:${n.passiveId ?? ''}`
+      )
+      .join(','),
     Object.values(h.ammo.left).join(','),
     Object.values(h.ammo.right).join(','),
     h.stats ? `${h.stats.winner}:${h.stats.awards?.length ?? 0}` : '',
@@ -276,10 +365,13 @@ export default function App() {
   const lastWindSyncMsRef = useRef<number>(0);
   const lastPhoneAimEmitRef = useRef<number>(0);
 
-  // Stable bridges so main engine effect never tears down when input hook callbacks refresh
+  // Stable bridges so main engine effect never tears down when input hook or meta-mode callbacks refresh
   const stepFrameInputRef = useRef<(snap: WorldSnapshot, rawDt: number) => AimPreview | null>(() => null);
   const cancelAllInputRef = useRef<(clearRemoteAim?: boolean) => void>(() => {});
   const returnToTitleRef = useRef<() => void>(() => {});
+  const finalizeMatchOverRef = useRef<(stats: MatchStats) => void>(() => {});
+  const matchFinalizedRef = useRef(false);
+  const aiDraftTimerRef = useRef<number | null>(null);
 
   // React UI state (updated strictly on discrete events)
   const [screen, setScreen] = useState<AppScreen>('title');
@@ -329,6 +421,25 @@ export default function App() {
   const mirrorModeRef = useRef<boolean>(initialMapSettings.mirrorMode);
   const enabledMapsRef = useRef<TemplateMapId[]>(initialMapSettings.enabledMaps);
 
+  // Meta-Modes state: Street Gauntlet, Daily Block, Best-of-3 Mutator Draft Series
+  const [activeSessionMode, setActiveSessionMode] = useState<SessionMode>('standard');
+  const activeSessionModeRef = useRef<SessionMode>('standard');
+  const [activeGauntletStage, setActiveGauntletStage] = useState<GauntletStageSpec | null>(null);
+  const activeGauntletStageRef = useRef<GauntletStageSpec | null>(null);
+  const [gauntletProgress, setGauntletProgress] = useState<Record<string, GauntletStageRecord>>(() =>
+    loadGauntletProgress()
+  );
+  const [lastGauntletStars, setLastGauntletStars] = useState<number>(0);
+  const [showGauntletModal, setShowGauntletModal] = useState(false);
+
+  const [activeDailySpec, setActiveDailySpec] = useState<DailyChallengeSpec>(() => getDailyChallengeSpec());
+  const activeDailySpecRef = useRef<DailyChallengeSpec>(activeDailySpec);
+  const [dailyBest, setDailyBest] = useState<DailyBestRecord>(() => loadDailyBest(activeDailySpec.dateKey));
+
+  const [seriesState, setSeriesState] = useState<MatchSeriesState | null>(null);
+  const seriesStateRef = useRef<MatchSeriesState | null>(null);
+  const seriesModeRef = useRef<'solo_ai' | 'local_pvp'>('solo_ai');
+
   // Online Room UI state
   const [showOnlineModal, setShowOnlineModal] = useState(false);
   const modalOverlayOpenRef = useRef(false);
@@ -341,8 +452,13 @@ export default function App() {
 
   // Keep modalOverlayOpenRef synced inside an effect (never mutate refs during React render)
   useEffect(() => {
-    modalOverlayOpenRef.current = showMapModal || showOnlineModal || showMatchSetup;
-  }, [showMapModal, showOnlineModal, showMatchSetup]);
+    modalOverlayOpenRef.current =
+      showMapModal ||
+      showOnlineModal ||
+      showMatchSetup ||
+      showGauntletModal ||
+      Boolean(seriesState?.pendingDraftTeam);
+  }, [showMapModal, showOnlineModal, showMatchSetup, showGauntletModal, seriesState?.pendingDraftTeam]);
 
   const syncBodyState = useCallback((next: AppScreen) => {
     screenRef.current = next;
@@ -588,6 +704,20 @@ export default function App() {
         evt.type === 'meteor_call'
       ) {
         renderer.addTrauma(0.28);
+      } else if (evt.type === 'volcano_erupt') {
+        renderer.addTrauma(0.42);
+        if (allowLocalTimeFx) {
+          hitstopRef.current = Math.max(hitstopRef.current, 0.028);
+        }
+      } else if (evt.type === 'steel_conduct' || evt.type === 'hype_ready' || evt.type === 'last_stand') {
+        renderer.addTrauma(0.22);
+      } else if (evt.type === 'neighbor_glass_crash') {
+        renderer.addTrauma(0.2);
+        if (allowLocalTimeFx) {
+          hitstopRef.current = Math.max(hitstopRef.current, 0.016);
+        }
+      } else if (evt.type === 'trick_shot') {
+        renderer.addTrauma(0.18);
       } else if (evt.type === 'debris_dust' || evt.type === 'impact_clack') {
         renderer.addTrauma(Math.min(0.14, 0.05 + (evt.intensity ?? 0.5) * 0.07));
       }
@@ -739,6 +869,13 @@ export default function App() {
     }
   }, []);
 
+  const clearAiDraftTimer = useCallback(() => {
+    if (aiDraftTimerRef.current !== null) {
+      window.clearTimeout(aiDraftTimerRef.current);
+      aiDraftTimerRef.current = null;
+    }
+  }, []);
+
   const startLocalMatch = useCallback(
     (
       nextMode: 'solo_ai' | 'local_pvp',
@@ -749,16 +886,69 @@ export default function App() {
         enabledMaps?: TemplateMapId[];
         leftMapOverride?: HouseMapId;
         rightMapOverride?: HouseMapId;
+        landscapeFeatureOverride?: LandscapeFeatureId;
+        rulesOverride?: MatchRulesConfig;
+        aiPersonalityOverride?: AiPersonalityId;
+        mutatorsOverride?: StreetMutatorId[];
+        sessionMode?: SessionMode;
+        gauntletStage?: GauntletStageSpec | null;
+        dailySpec?: DailyChallengeSpec | null;
+        keepSeries?: boolean;
       }
     ) => {
       audioRef.current?.unlock();
       audioRef.current?.playUiClick();
+      clearAiDraftTimer();
 
       // Disconnect any leftover online room/socket cleanly when starting a local match
       if (modeRef.current === 'online' || netRef.current?.isConnected()) {
         netRef.current?.leaveRoom();
         netRef.current?.disconnect();
         setOnlineRoom(null);
+      }
+
+      const nextSession: SessionMode = overrideOpts?.sessionMode ?? 'standard';
+      activeSessionModeRef.current = nextSession;
+      setActiveSessionMode(nextSession);
+
+      const nextStage = nextSession === 'gauntlet' ? (overrideOpts?.gauntletStage ?? null) : null;
+      activeGauntletStageRef.current = nextStage;
+      setActiveGauntletStage(nextStage);
+      if (nextSession !== 'gauntlet') {
+        setLastGauntletStars(0);
+      }
+
+      if (nextSession === 'daily' && overrideOpts?.dailySpec) {
+        activeDailySpecRef.current = overrideOpts.dailySpec;
+        setActiveDailySpec(overrideOpts.dailySpec);
+        setDailyBest(loadDailyBest(overrideOpts.dailySpec.dateKey));
+      }
+
+      const effectiveRules = overrideOpts?.rulesOverride ?? matchRulesRef.current;
+      const effectiveMutators = overrideOpts?.mutatorsOverride ?? effectiveRules.mutators ?? [];
+
+      if (nextSession === 'standard' && !overrideOpts?.keepSeries) {
+        if (effectiveRules.seriesBestOf === 3) {
+          seriesModeRef.current = nextMode;
+          const freshSeries: MatchSeriesState = {
+            active: true,
+            bestOf: 3,
+            round: 1,
+            leftWins: 0,
+            rightWins: 0,
+            activeMutators: [...effectiveMutators],
+            pendingDraftTeam: null,
+            draftChoices: [],
+          };
+          seriesStateRef.current = freshSeries;
+          setSeriesState(freshSeries);
+        } else {
+          seriesStateRef.current = null;
+          setSeriesState(null);
+        }
+      } else if (nextSession !== 'standard') {
+        seriesStateRef.current = null;
+        setSeriesState(null);
       }
 
       modeRef.current = nextMode;
@@ -769,8 +959,10 @@ export default function App() {
       setShowOnlineModal(false);
       setShowMapModal(false);
       setShowMatchSetup(false);
+      setShowGauntletModal(false);
       setFrozenStats(null);
       pendingGameoverStatsRef.current = null;
+      matchFinalizedRef.current = false;
       hitstopRef.current = 0;
       slowMoTimerRef.current = 0;
       lastTimerTickSecRef.current = null;
@@ -779,7 +971,6 @@ export default function App() {
       particlesRef.current?.clear();
       rendererRef.current?.clearScorchMarks();
 
-      const rules = matchRulesRef.current;
       simRef.current?.resetWorld({
         ambientPreview: false,
         aiTeams: nextMode === 'solo_ai' ? { left: false, right: true } : { left: false, right: false },
@@ -789,8 +980,12 @@ export default function App() {
         enabledMaps: overrideOpts?.enabledMaps ?? enabledMapsRef.current,
         leftMapOverride: overrideOpts?.leftMapOverride,
         rightMapOverride: overrideOpts?.rightMapOverride,
+        landscapeFeatureOverride: overrideOpts?.landscapeFeatureOverride,
         strictWeaponLock: true,
-        ...rules,
+        ...effectiveRules,
+        squadPreset: effectiveRules.squadPreset,
+        mutators: effectiveMutators,
+        aiPersonality: overrideOpts?.aiPersonalityOverride ?? effectiveRules.aiPersonality,
       });
 
       const snap = simRef.current?.getSnapshot(1) ?? null;
@@ -809,11 +1004,152 @@ export default function App() {
       }
       syncBodyState('playing');
     },
-    [syncBodyState, syncZoomDisplay]
+    [clearAiDraftTimer, syncBodyState, syncZoomDisplay]
   );
+
+  const handleSelectGauntletStage = useCallback(
+    (stage: GauntletStageSpec) => {
+      startLocalMatch('solo_ai', {
+        sessionMode: 'gauntlet',
+        gauntletStage: stage,
+        worldMode: 'templates',
+        worldSeed: stage.worldSeed,
+        mirrorMode: false,
+        leftMapOverride: stage.leftMapId,
+        rightMapOverride: stage.rightMapId,
+        landscapeFeatureOverride: stage.landscapeFeature,
+        rulesOverride: stage.rules,
+        aiPersonalityOverride: stage.aiPersonality,
+        mutatorsOverride: stage.rules.mutators ?? [],
+      });
+    },
+    [startLocalMatch]
+  );
+
+  const handleStartDaily = useCallback(
+    (customDateKey?: string) => {
+      const spec = getDailyChallengeSpec(customDateKey ?? getDailyDateKey());
+      startLocalMatch('solo_ai', {
+        sessionMode: 'daily',
+        dailySpec: spec,
+        worldMode: 'templates',
+        worldSeed: spec.worldSeed,
+        mirrorMode: false,
+        leftMapOverride: spec.leftMapId,
+        rightMapOverride: spec.rightMapId,
+        landscapeFeatureOverride: spec.landscapeFeature,
+        rulesOverride: spec.rules,
+        aiPersonalityOverride: spec.aiPersonality,
+        mutatorsOverride: spec.rules.mutators ?? [spec.mutator],
+      });
+    },
+    [startLocalMatch]
+  );
+
+  const finalizeMatchOver = useCallback(
+    (finalStats: MatchStats) => {
+      if (matchFinalizedRef.current) return;
+      matchFinalizedRef.current = true;
+      cancelAllInputRef.current(false);
+
+      if (activeSessionModeRef.current === 'gauntlet' && activeGauntletStageRef.current) {
+        const result = saveGauntletStageResult(activeGauntletStageRef.current.id, finalStats, 'left');
+        setGauntletProgress(result.progress);
+        setLastGauntletStars(result.starsEarned);
+      } else if (activeSessionModeRef.current === 'daily' && activeDailySpecRef.current) {
+        const rec = recordDailyAttempt(finalStats, activeDailySpecRef.current.dateKey, 'left');
+        setDailyBest(rec);
+      } else if (seriesStateRef.current?.active && modeRef.current !== 'online') {
+        const cur = seriesStateRef.current;
+        const nextSeries: MatchSeriesState = {
+          ...cur,
+          leftWins: cur.leftWins + (finalStats.winner === 'left' ? 1 : 0),
+          rightWins: cur.rightWins + (finalStats.winner === 'right' ? 1 : 0),
+          pendingDraftTeam: null,
+          draftChoices: [],
+        };
+        seriesStateRef.current = nextSeries;
+        setSeriesState(nextSeries);
+      }
+
+      setFrozenStats(finalStats);
+      syncBodyState('gameover');
+    },
+    [syncBodyState]
+  );
+
+  useEffect(() => {
+    finalizeMatchOverRef.current = finalizeMatchOver;
+  }, [finalizeMatchOver]);
+
+  const handlePickMutator = useCallback(
+    (mutatorId: StreetMutatorId) => {
+      clearAiDraftTimer();
+      const cur = seriesStateRef.current;
+      if (!cur || !cur.active) return;
+      const nextMutators = cur.activeMutators.includes(mutatorId)
+        ? [...cur.activeMutators]
+        : [...cur.activeMutators, mutatorId];
+      const nextSeries: MatchSeriesState = {
+        ...cur,
+        round: cur.round + 1,
+        activeMutators: nextMutators,
+        pendingDraftTeam: null,
+        draftChoices: [],
+      };
+      seriesStateRef.current = nextSeries;
+      setSeriesState(nextSeries);
+
+      startLocalMatch(seriesModeRef.current, {
+        keepSeries: true,
+        mutatorsOverride: nextMutators,
+        rulesOverride: {
+          ...matchRulesRef.current,
+          mutators: nextMutators,
+        },
+      });
+    },
+    [clearAiDraftTimer, startLocalMatch]
+  );
+
+  const handleOpenMutatorDraft = useCallback(() => {
+    const cur = seriesStateRef.current;
+    if (!cur || !cur.active) return;
+    audioRef.current?.playUiClick();
+    clearAiDraftTimer();
+
+    // Trailing team (loser of the just-finished round) gets the comeback Mutator Draft pick!
+    const trailingTeam: TeamId =
+      frozenStats?.winner === 'left'
+        ? 'right'
+        : frozenStats?.winner === 'right'
+          ? 'left'
+          : cur.leftWins <= cur.rightWins
+            ? 'left'
+            : 'right';
+
+    const seedKey = `${worldSeedRef.current || 'STREET'}-R${cur.round + 1}-${cur.leftWins}-${cur.rightWins}`;
+    const choices = rollMutatorDraftChoices(seedKey, cur.activeMutators, 3);
+    const nextSeries: MatchSeriesState = {
+      ...cur,
+      pendingDraftTeam: trailingTeam,
+      draftChoices: choices,
+    };
+    seriesStateRef.current = nextSeries;
+    setSeriesState(nextSeries);
+
+    // If AI trails in Solo mode, showcase the draft briefly and auto-pick deterministically
+    if (seriesModeRef.current === 'solo_ai' && trailingTeam === 'right' && choices.length > 0) {
+      aiDraftTimerRef.current = window.setTimeout(() => {
+        aiDraftTimerRef.current = null;
+        handlePickMutator(choices[0]);
+      }, 1350);
+    }
+  }, [clearAiDraftTimer, frozenStats?.winner, handlePickMutator]);
 
   const returnToTitle = useCallback(() => {
     audioRef.current?.playUiClick();
+    clearAiDraftTimer();
     if (modeRef.current === 'online' || netRef.current?.isConnected()) {
       netRef.current?.leaveRoom();
       netRef.current?.disconnect();
@@ -822,8 +1158,16 @@ export default function App() {
     cancelAllInputRef.current(false);
     setPhoneControllerOpen(false);
     setShowMatchSetup(false);
+    setShowGauntletModal(false);
+    activeSessionModeRef.current = 'standard';
+    setActiveSessionMode('standard');
+    activeGauntletStageRef.current = null;
+    setActiveGauntletStage(null);
+    seriesStateRef.current = null;
+    setSeriesState(null);
     setFrozenStats(null);
     pendingGameoverStatsRef.current = null;
+    matchFinalizedRef.current = false;
     hitstopRef.current = 0;
     slowMoTimerRef.current = 0;
     lastTimerTickSecRef.current = null;
@@ -846,7 +1190,7 @@ export default function App() {
     rendererRef.current?.resetCameraImmediate(titleSnap);
     syncZoomDisplay(1);
     syncBodyState('title');
-  }, [syncBodyState, syncZoomDisplay]);
+  }, [clearAiDraftTimer, syncBodyState, syncZoomDisplay]);
 
   useEffect(() => {
     returnToTitleRef.current = returnToTitle;
@@ -919,6 +1263,43 @@ export default function App() {
     handleSelectWeapon(nextWeapon);
   }, [getCurrentSnapshot, handleSelectWeapon]);
 
+  const handleRoomHop = useCallback(() => {
+    const snap = getCurrentSnapshot();
+    if (!snap || !canLocalControl(snap)) return;
+    const tokens = snap.hud.tacticalTokens?.[snap.hud.activeTeam];
+    if (tokens !== undefined && tokens <= 0) return;
+    if (modeRef.current === 'online') {
+      audioRef.current?.playUiClick();
+      cancelAllInputRef.current(true);
+      netRef.current?.roomHop();
+      return;
+    }
+    const simWithTactics = simRef.current as (NeighborhoodSimulation & TacticalSimActions) | null;
+    if (simWithTactics?.performRoomHop?.(snap.hud.activeTeam)) {
+      audioRef.current?.playUiClick();
+      cancelAllInputRef.current(true);
+    }
+  }, [canLocalControl, getCurrentSnapshot]);
+
+  const handleBrace = useCallback(() => {
+    const snap = getCurrentSnapshot();
+    if (!snap || !canLocalControl(snap)) return;
+    const tokens = snap.hud.tacticalTokens?.[snap.hud.activeTeam];
+    if (tokens !== undefined && tokens <= 0) return;
+    const roster = snap.hud.activeTeam === 'left' ? snap.hud.leftNeighbors : snap.hud.rightNeighbors;
+    const activeNbr = roster.find((n) => n.id === snap.hud.activeNeighborId);
+    if ((activeNbr?.bracedTurns ?? 0) > 0) return;
+    if (modeRef.current === 'online') {
+      audioRef.current?.playUiClick();
+      netRef.current?.brace();
+      return;
+    }
+    const simWithTactics = simRef.current as (NeighborhoodSimulation & TacticalSimActions) | null;
+    if (simWithTactics?.performBrace?.(snap.hud.activeTeam)) {
+      audioRef.current?.playUiClick();
+    }
+  }, [canLocalControl, getCurrentSnapshot]);
+
   const handleToggleMute = useCallback(() => {
     audioRef.current?.unlock();
     const next = audioRef.current?.toggleMute() ?? false;
@@ -944,13 +1325,22 @@ export default function App() {
       netRef.current?.rematch();
       return;
     }
+    if (activeSessionModeRef.current === 'gauntlet' && activeGauntletStageRef.current) {
+      handleSelectGauntletStage(activeGauntletStageRef.current);
+      return;
+    }
+    if (activeSessionModeRef.current === 'daily' && activeDailySpecRef.current) {
+      handleStartDaily(activeDailySpecRef.current.dateKey);
+      return;
+    }
     startLocalMatch(modeRef.current === 'local_pvp' ? 'local_pvp' : 'solo_ai');
-  }, [startLocalMatch]);
+  }, [handleSelectGauntletStage, handleStartDaily, startLocalMatch]);
 
   const handleCloseModals = useCallback(() => {
     setShowMapModal(false);
     setShowOnlineModal(false);
     setShowMatchSetup(false);
+    setShowGauntletModal(false);
   }, []);
 
   const handleQuickStart = useCallback(() => {
@@ -1007,6 +1397,7 @@ export default function App() {
     handlePointerMove,
     handlePointerUp,
     handlePointerCancel,
+    handlePointerLeave,
     stepFrameInput,
     cancelAllInput,
   } = useGameInput({
@@ -1038,6 +1429,10 @@ export default function App() {
     onQuickStart: handleQuickStart,
     onCloseModals: handleCloseModals,
     onDismissOnboarding: handleDismissOnboarding,
+    onSelectNeighbor: handleSelectNeighbor,
+    onToggleSuperWeapon: handleToggleSuperWeapon,
+    onRoomHop: handleRoomHop,
+    onBrace: handleBrace,
   });
 
   useEffect(() => {
@@ -1081,13 +1476,22 @@ export default function App() {
       },
       onRoomError: (msg) => setOnlineError(msg),
       onMatchStarted: (snap) => {
+        clearAiDraftTimer();
+        activeSessionModeRef.current = 'standard';
+        setActiveSessionMode('standard');
+        activeGauntletStageRef.current = null;
+        setActiveGauntletStage(null);
+        seriesStateRef.current = null;
+        setSeriesState(null);
         modeRef.current = 'online';
         setMode('online');
         setShowOnlineModal(false);
         setShowMapModal(false);
         setShowMatchSetup(false);
+        setShowGauntletModal(false);
         setFrozenStats(null);
         pendingGameoverStatsRef.current = null;
+        matchFinalizedRef.current = false;
         hitstopRef.current = 0;
         slowMoTimerRef.current = 0;
         lastTimerTickSecRef.current = null;
@@ -1124,9 +1528,7 @@ export default function App() {
           if (screenRef.current === 'paused') {
             // Paused online clients must never miss match completion!
             pendingGameoverStatsRef.current = null;
-            cancelAllInputRef.current(false);
-            setFrozenStats(snap.hud.stats);
-            syncBodyState('gameover');
+            finalizeMatchOverRef.current(snap.hud.stats);
           } else if (screenRef.current === 'playing') {
             pendingGameoverStatsRef.current = snap.hud.stats;
           }
@@ -1201,10 +1603,21 @@ export default function App() {
     const rmapParam = params.get('rmap') as TemplateMapId | null;
     const validMapParam = mapParam && HOUSE_MAP_ORDER.includes(mapParam) ? mapParam : undefined;
     const validRmapParam = rmapParam && HOUSE_MAP_ORDER.includes(rmapParam) ? rmapParam : undefined;
+    const dailySeedMatch = /^DAY-(\d{4}-\d{2}-\d{2})$/.exec(seedParam);
+    const urlDailySpec = dailySeedMatch ? getDailyChallengeSpec(dailySeedMatch[1]) : null;
+
+    if (urlDailySpec) {
+      activeDailySpecRef.current = urlDailySpec;
+      setActiveDailySpec(urlDailySpec);
+      setDailyBest(loadDailyBest(urlDailySpec.dateKey));
+    }
 
     if (worldParam === 'templates' || worldParam === 'procedural' || worldParam === 'mixed') {
       worldModeRef.current = worldParam;
       setWorldMode(worldParam);
+    } else if (urlDailySpec) {
+      worldModeRef.current = 'templates';
+      setWorldMode('templates');
     } else if (seedParam) {
       worldModeRef.current = 'procedural';
       setWorldMode('procedural');
@@ -1225,21 +1638,48 @@ export default function App() {
     }
 
     if (params.get('autostart') === '1') {
-      startLocalMatch('solo_ai', {
-        worldMode: worldModeRef.current,
-        worldSeed: worldSeedRef.current,
-        mirrorMode: mirrorModeRef.current,
-        enabledMaps: enabledMapsRef.current,
-        leftMapOverride: validMapParam,
-        rightMapOverride: validRmapParam ?? (validMapParam && mirrorModeRef.current ? validMapParam : undefined),
-      });
+      if (urlDailySpec) {
+        startLocalMatch('solo_ai', {
+          sessionMode: 'daily',
+          dailySpec: urlDailySpec,
+          worldMode: 'templates',
+          worldSeed: urlDailySpec.worldSeed,
+          mirrorMode: false,
+          leftMapOverride: urlDailySpec.leftMapId,
+          rightMapOverride: urlDailySpec.rightMapId,
+          landscapeFeatureOverride: urlDailySpec.landscapeFeature,
+          rulesOverride: urlDailySpec.rules,
+          aiPersonalityOverride: urlDailySpec.aiPersonality,
+          mutatorsOverride: urlDailySpec.rules.mutators ?? [urlDailySpec.mutator],
+        });
+      } else {
+        startLocalMatch('solo_ai', {
+          worldMode: worldModeRef.current,
+          worldSeed: worldSeedRef.current,
+          mirrorMode: mirrorModeRef.current,
+          enabledMaps: enabledMapsRef.current,
+          leftMapOverride: validMapParam,
+          rightMapOverride: validRmapParam ?? (validMapParam && mirrorModeRef.current ? validMapParam : undefined),
+        });
+      }
     } else if (roomParam && roomParam.trim().length > 0) {
       document.body.dataset.state = 'title';
       setInitialJoinCode(roomParam.trim().toUpperCase().slice(0, 4));
       setShowOnlineModal(true);
       net.connect().catch(() => {});
     } else {
-      if (worldParam || seedParam || validMapParam || validRmapParam || mirrorParam) {
+      if (urlDailySpec) {
+        sim.resetWorld({
+          ambientPreview: true,
+          aiTeams: { left: false, right: true },
+          worldMode: 'templates',
+          worldSeed: urlDailySpec.worldSeed,
+          mirrorMode: false,
+          leftMapOverride: urlDailySpec.leftMapId,
+          rightMapOverride: urlDailySpec.rightMapId,
+          landscapeFeatureOverride: urlDailySpec.landscapeFeature,
+        });
+      } else if (worldParam || seedParam || validMapParam || validRmapParam || mirrorParam) {
         sim.resetWorld({
           ambientPreview: true,
           aiTeams: { left: false, right: true },
@@ -1402,9 +1842,7 @@ export default function App() {
           ) {
             const finalStats = pendingGameoverStatsRef.current;
             pendingGameoverStatsRef.current = null;
-            cancelAllInputRef.current(false);
-            setFrozenStats(finalStats);
-            syncBodyState('gameover');
+            finalizeMatchOverRef.current(finalStats);
           }
 
           if (isPaused || (isTitle && modalOverlayOpenRef.current)) {
@@ -1417,6 +1855,7 @@ export default function App() {
     rafId = window.requestAnimationFrame(frame);
 
     return () => {
+      clearAiDraftTimer();
       window.cancelAnimationFrame(rafId);
       if (resizeTimerId !== null) window.clearTimeout(resizeTimerId);
       ro.disconnect();
@@ -1428,7 +1867,7 @@ export default function App() {
       sim.destroy();
       net.disconnect();
     };
-  }, [processEvents, startLocalMatch, syncBodyState, syncZoomDisplay]);
+  }, [clearAiDraftTimer, processEvents, startLocalMatch, syncBodyState, syncZoomDisplay]);
 
   const isOnlineHost = Boolean(onlineRoom && onlinePlayerId && onlineRoom.hostId === onlinePlayerId);
   const canControlTeamNow = Boolean(
@@ -1441,14 +1880,63 @@ export default function App() {
   const canControlPhonePad = Boolean(canControlTeamNow && hud?.phase === 'aiming');
   const canTriggerPhoneAbility = Boolean(canControlTeamNow && hud?.canTriggerAbility);
 
+  const gauntletTotals = getTotalGauntletStars(gauntletProgress);
+
+  const seriesLabel: string | null =
+    activeSessionMode === 'gauntlet' && activeGauntletStage
+      ? `Gauntlet ${activeGauntletStage.stageNumber}/${GAUNTLET_STAGES.length}`
+      : activeSessionMode === 'daily'
+        ? `Daily · ${activeDailySpec.dateKey}`
+        : seriesState?.active
+          ? `Bo3 R${seriesState.round} · ${seriesState.leftWins}–${seriesState.rightWins}`
+          : null;
+
+  const gauntletResult: GauntletResultSummary | null = (() => {
+    if (activeSessionMode !== 'gauntlet' || !activeGauntletStage) return null;
+    const idx = GAUNTLET_STAGES.findIndex((s) => s.id === activeGauntletStage.id);
+    const nextStage = idx >= 0 && idx + 1 < GAUNTLET_STAGES.length ? GAUNTLET_STAGES[idx + 1] : null;
+    return {
+      stageTitle: activeGauntletStage.title,
+      starsEarned: lastGauntletStars,
+      hasNextStage: Boolean(nextStage),
+      onNextStage: nextStage ? () => handleSelectGauntletStage(nextStage) : undefined,
+    };
+  })();
+
+  const dailyResult: DailyResultSummary | null =
+    activeSessionMode === 'daily'
+      ? {
+          dateKey: activeDailySpec.dateKey,
+          bestTurns: dailyBest.bestTurns,
+          streak: dailyBest.streak,
+          onShareSeed: () => {
+            const shareUrl = `${window.location.origin}${window.location.pathname}?seed=${activeDailySpec.worldSeed}`;
+            navigator.clipboard?.writeText(shareUrl).catch(() => {});
+          },
+        }
+      : null;
+
+  const seriesResult: SeriesResultSummary | null =
+    seriesState?.active && mode !== 'online'
+      ? {
+          round: seriesState.round,
+          leftWins: seriesState.leftWins,
+          rightWins: seriesState.rightWins,
+          isSeriesOver: seriesState.leftWins >= 2 || seriesState.rightWins >= 2,
+          onNextRound: handleOpenMutatorDraft,
+        }
+      : null;
+
   const cursorClass =
     canvasCursor === 'grabbing'
       ? 'cursor-grabbing'
       : canvasCursor === 'grab'
         ? 'cursor-grab'
-        : canvasCursor === 'crosshair'
-          ? 'cursor-crosshair'
-          : 'cursor-default';
+        : canvasCursor === 'pointer'
+          ? 'cursor-pointer'
+          : canvasCursor === 'crosshair'
+            ? 'cursor-crosshair'
+            : 'cursor-default';
 
   return (
     <main className="fixed inset-0 w-screen h-[100dvh] overflow-hidden bg-[#5db7f2]">
@@ -1461,6 +1949,7 @@ export default function App() {
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
+          onPointerLeave={handlePointerLeave}
           onContextMenu={(e) => e.preventDefault()}
           className={`block w-full h-full touch-none ${cursorClass}`}
         />
@@ -1474,6 +1963,10 @@ export default function App() {
           mirrorMode={mirrorMode}
           enabledMapCount={enabledMaps.length}
           rulesSummary={formatRulesSummary(matchRules)}
+          gauntletStars={gauntletTotals.earned}
+          gauntletMaxStars={gauntletTotals.max}
+          dailyLabel={activeDailySpec.dateKey}
+          dailyStreak={dailyBest.streak}
           onToggleMirrorMode={() => handleToggleMirrorMode()}
           onOpenMaps={() => {
             audioRef.current?.unlock();
@@ -1485,10 +1978,30 @@ export default function App() {
             audioRef.current?.playUiClick();
             setShowMatchSetup(true);
           }}
+          onOpenGauntlet={() => {
+            audioRef.current?.unlock();
+            audioRef.current?.playUiClick();
+            setGauntletProgress(loadGauntletProgress());
+            setShowGauntletModal(true);
+          }}
+          onStartDaily={() => handleStartDaily(activeDailySpec.dateKey)}
           onRollSeed={handleRandomizeSeed}
           onQuickMatch={() => startLocalMatch('solo_ai')}
           onPassAndPlay={() => startLocalMatch('local_pvp')}
           onOpenOnline={handleOpenOnline}
+        />
+      )}
+
+      {/* Neighborhood Street Gauntlet Campaign Modal */}
+      {showGauntletModal && (
+        <GauntletModal
+          stages={GAUNTLET_STAGES}
+          progress={gauntletProgress}
+          onSelectStage={handleSelectGauntletStage}
+          onClose={() => {
+            audioRef.current?.playUiClick();
+            setShowGauntletModal(false);
+          }}
         />
       )}
 
@@ -1540,6 +2053,7 @@ export default function App() {
           mode={mode}
           localTeam={localTeam}
           roomCode={mode === 'online' ? onlineRoom?.code ?? null : null}
+          seriesLabel={seriesLabel}
           muted={muted}
           zoomMult={zoomMult}
           panMode={panMode}
@@ -1556,6 +2070,8 @@ export default function App() {
           onSelectNeighbor={handleSelectNeighbor}
           onToggleSuperWeapon={handleToggleSuperWeapon}
           onSelectWeapon={handleSelectWeapon}
+          onRoomHop={handleRoomHop}
+          onBrace={handleBrace}
           onTogglePhoneController={() => {
             audioRef.current?.playUiClick();
             setPhoneControllerOpen((prev) => !prev);
@@ -1643,12 +2159,15 @@ export default function App() {
       )}
 
       {/* Victory / Game Over Modal */}
-      {screen === 'gameover' && frozenStats && (
+      {screen === 'gameover' && frozenStats && !seriesState?.pendingDraftTeam && (
         <GameOverModal
           stats={frozenStats}
           mode={mode}
           localTeam={localTeam}
           isOnlineHost={isOnlineHost}
+          gauntletResult={gauntletResult}
+          dailyResult={dailyResult}
+          seriesResult={seriesResult}
           onPlayAgain={handleRestart}
           onOpenMatchSetup={
             mode === 'online'
@@ -1659,6 +2178,19 @@ export default function App() {
                 }
           }
           onBackToTitle={returnToTitle}
+        />
+      )}
+
+      {/* Best-of-3 Street Mutator Draft Modal */}
+      {seriesState?.active && seriesState.pendingDraftTeam && seriesState.draftChoices.length > 0 && (
+        <MutatorDraftModal
+          draftingTeam={seriesState.pendingDraftTeam}
+          round={seriesState.round + 1}
+          leftWins={seriesState.leftWins}
+          rightWins={seriesState.rightWins}
+          choices={seriesState.draftChoices.map((id) => STREET_MUTATORS[id])}
+          activeMutators={seriesState.activeMutators.map((id) => STREET_MUTATORS[id])}
+          onPickMutator={handlePickMutator}
         />
       )}
     </main>

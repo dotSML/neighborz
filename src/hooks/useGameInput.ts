@@ -17,19 +17,24 @@ import type {
   AimPreview,
   AppScreen,
   GameMode,
+  NeighborState,
   TeamId,
   Vec2,
   WeaponId,
   WorldSnapshot,
 } from '../game/types';
 
-export type CanvasCursorMode = 'default' | 'crosshair' | 'grab' | 'grabbing';
+export type CanvasCursorMode = 'default' | 'crosshair' | 'grab' | 'grabbing' | 'pointer';
+
+const NEIGHBOR_PICK_WORLD_RADIUS = 38;
+const TAP_MAX_SCREEN_MOVE_PX = 10;
 
 export interface SlingshotDragState {
   active: boolean;
   pointerId: number | null;
   startScreen: Vec2;
   currentScreen: Vec2;
+  maxScreenMovePx: number;
   screenPullRadius: number;
   pull: Vec2;
   team: TeamId;
@@ -67,6 +72,11 @@ export interface UseGameInputOptions {
   onQuickStart: () => void;
   onCloseModals: () => void;
   onDismissOnboarding: () => void;
+  onSelectNeighbor?: (neighborId: string) => void;
+  onToggleSuperWeapon?: () => void;
+  onRoomHop?: () => void;
+  onBrace?: () => void;
+  onHoverNeighbor?: (neighborId: string | null) => void;
 }
 
 export interface UseGameInputResult {
@@ -75,8 +85,25 @@ export interface UseGameInputResult {
   handlePointerMove: (e: ReactPointerEvent<HTMLCanvasElement>) => void;
   handlePointerUp: (e: ReactPointerEvent<HTMLCanvasElement>) => void;
   handlePointerCancel: (e: ReactPointerEvent<HTMLCanvasElement>) => void;
+  handlePointerLeave: () => void;
   stepFrameInput: (snap: WorldSnapshot, rawDt: number) => AimPreview | null;
   cancelAllInput: (clearRemoteAim?: boolean) => void;
+}
+
+function findEligibleNeighborAtWorld(snap: WorldSnapshot, worldPt: Vec2): NeighborState | null {
+  if (snap.hud.turnOrder !== 'pick' || snap.hud.phase !== 'aiming') return null;
+  let best: NeighborState | null = null;
+  let bestDist = NEIGHBOR_PICK_WORLD_RADIUS;
+  for (const nbr of snap.neighbors) {
+    if (nbr.team !== snap.hud.activeTeam || !nbr.alive) continue;
+    if ((nbr.cooldownTurns ?? 0) > 0) continue;
+    const dist = Math.hypot(nbr.x - worldPt.x, nbr.y - worldPt.y);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      best = nbr;
+    }
+  }
+  return best;
 }
 
 /**
@@ -146,12 +173,18 @@ export function useGameInput({
   onQuickStart,
   onCloseModals,
   onDismissOnboarding,
+  onSelectNeighbor,
+  onToggleSuperWeapon,
+  onRoomHop,
+  onBrace,
+  onHoverNeighbor,
 }: UseGameInputOptions): UseGameInputResult {
   const dragRef = useRef<SlingshotDragState>({
     active: false,
     pointerId: null,
     startScreen: { x: 0, y: 0 },
     currentScreen: { x: 0, y: 0 },
+    maxScreenMovePx: 0,
     screenPullRadius: 150,
     pull: { x: 0, y: 0 },
     team: 'left',
@@ -199,8 +232,21 @@ export function useGameInput({
   const lastStretchRatioRef = useRef(0);
   const lastAimEmitRef = useRef(0);
   const lastKbEmitSigRef = useRef('');
+  const hoveredNeighborRef = useRef<string | null>(null);
 
   const [isGrabbing, setIsGrabbing] = useState(false);
+  const [hoveringPickable, setHoveringPickable] = useState(false);
+
+  const updateHoveredNeighbor = useCallback(
+    (nextId: string | null) => {
+      if (hoveredNeighborRef.current === nextId) return;
+      hoveredNeighborRef.current = nextId;
+      rendererRef.current?.setHoveredNeighbor(nextId);
+      onHoverNeighbor?.(nextId);
+      setHoveringPickable(nextId !== null);
+    },
+    [onHoverNeighbor, rendererRef]
+  );
 
   const clearAimPreview = useCallback(
     (clearRemote = true) => {
@@ -255,14 +301,24 @@ export function useGameInput({
         peekKeyHeldRef.current = false;
         rendererRef.current?.setPeekMap(false);
       }
+      updateHoveredNeighbor(null);
       cancelAimOnly(clearRemoteAim);
     },
-    [cancelAimOnly, rendererRef]
+    [cancelAimOnly, rendererRef, updateHoveredNeighbor]
   );
 
   // Per-frame reconciliation: cancels stale drags/keyboard aim on turn change & computes live AimPreview
   const stepFrameInput = useCallback(
     (snap: WorldSnapshot, rawDt: number): AimPreview | null => {
+      if (
+        hoveredNeighborRef.current !== null &&
+        (screenRef.current !== 'playing' ||
+          modalOverlayOpenRef.current ||
+          snap.hud.turnOrder !== 'pick' ||
+          !canLocalControl(snap))
+      ) {
+        updateHoveredNeighbor(null);
+      }
       const drag = dragRef.current;
       if (drag.active) {
         const stale =
@@ -369,7 +425,18 @@ export function useGameInput({
 
       return null;
     },
-    [audioRef, canLocalControl, clearAimPreview, modeRef, netRef, onDismissOnboarding, screenRef, simRef]
+    [
+      audioRef,
+      canLocalControl,
+      clearAimPreview,
+      modalOverlayOpenRef,
+      modeRef,
+      netRef,
+      onDismissOnboarding,
+      screenRef,
+      simRef,
+      updateHoveredNeighbor,
+    ]
   );
 
   // Canvas wheel zoom + global touch cleanup + blur/visibility safety
@@ -490,16 +557,94 @@ export function useGameInput({
         return;
       }
 
-      if (e.code === 'KeyR' && screenRef.current === 'playing' && modeRef.current !== 'online') {
+      if (e.code === 'KeyR' && screenRef.current === 'playing' && modeRef.current !== 'online' && !modalOverlayOpenRef.current) {
         e.preventDefault();
         onRestart();
         return;
       }
 
       if (screenRef.current !== 'playing') return;
+      if (modalOverlayOpenRef.current) return;
+
+      // Pick-Your-Neighbor hotkeys: Digit1..Digit6 select by 1-based roster index; [ / ] cycle eligible neighbors
+      if (
+        !e.repeat &&
+        onSelectNeighbor &&
+        (e.code === 'Digit1' ||
+          e.code === 'Digit2' ||
+          e.code === 'Digit3' ||
+          e.code === 'Digit4' ||
+          e.code === 'Digit5' ||
+          e.code === 'Digit6')
+      ) {
+        const snap = getCurrentSnapshot();
+        if (snap && snap.hud.turnOrder === 'pick' && canLocalControl(snap)) {
+          const idx = Number(e.code.slice(5)) - 1;
+          const roster = snap.hud.activeTeam === 'left' ? snap.hud.leftNeighbors : snap.hud.rightNeighbors;
+          const target = roster[idx];
+          if (target && target.alive && (target.cooldownTurns ?? 0) <= 0) {
+            e.preventDefault();
+            if (target.id !== snap.hud.activeNeighborId) {
+              cancelAimOnly(true);
+              onSelectNeighbor(target.id);
+            }
+          }
+        }
+        return;
+      }
+
+      if (!e.repeat && onSelectNeighbor && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+        const snap = getCurrentSnapshot();
+        if (snap && snap.hud.turnOrder === 'pick' && canLocalControl(snap)) {
+          const roster = snap.hud.activeTeam === 'left' ? snap.hud.leftNeighbors : snap.hud.rightNeighbors;
+          const eligible = roster.filter((n) => n.alive && (n.cooldownTurns ?? 0) <= 0);
+          if (eligible.length >= 2) {
+            e.preventDefault();
+            const currIdx = eligible.findIndex((n) => n.id === snap.hud.activeNeighborId);
+            const delta = e.code === 'BracketLeft' ? -1 : 1;
+            const nextIdx = currIdx < 0 ? 0 : (currIdx + delta + eligible.length) % eligible.length;
+            cancelAimOnly(true);
+            onSelectNeighbor(eligible[nextIdx].id);
+          }
+        }
+        return;
+      }
+
+      // X: Arm / disarm unlocked W.M.D. super-weapon
+      if (e.code === 'KeyX' && !e.repeat && onToggleSuperWeapon) {
+        const snap = getCurrentSnapshot();
+        if (snap && canLocalControl(snap)) {
+          e.preventDefault();
+          onToggleSuperWeapon();
+        }
+        return;
+      }
+
+      // Q: Tactical Room-Hop (1 tactical token)
+      if (e.code === 'KeyQ' && !e.repeat && onRoomHop) {
+        const snap = getCurrentSnapshot();
+        if (snap && canLocalControl(snap)) {
+          const tokens = snap.hud.tacticalTokens?.[snap.hud.activeTeam];
+          if (tokens === undefined || tokens > 0) {
+            e.preventDefault();
+            onRoomHop();
+          }
+        }
+        return;
+      }
+
+      // B: Tactical Brace Shield (1 tactical token)
+      if (e.code === 'KeyB' && !e.repeat && onBrace) {
+        const snap = getCurrentSnapshot();
+        if (snap && canLocalControl(snap)) {
+          e.preventDefault();
+          onBrace();
+        }
+        return;
+      }
 
       // Hold Tab (when not tabbing through focused buttons/modals) or Hold V to Peek Full Map
-      if ((e.code === 'Tab' && !buttonFocused && !modalOverlayOpenRef.current) || e.code === 'KeyV') {
+      if ((e.code === 'Tab' && !buttonFocused) || e.code === 'KeyV') {
         e.preventDefault();
         if (!e.repeat) {
           peekKeyHeldRef.current = true;
@@ -613,6 +758,7 @@ export function useGameInput({
     getCurrentSnapshot,
     modalOverlayOpenRef,
     modeRef,
+    onBrace,
     onCloseModals,
     onDismissOnboarding,
     onFireShot,
@@ -620,8 +766,11 @@ export function useGameInput({
     onPauseToggle,
     onQuickStart,
     onRestart,
+    onRoomHop,
+    onSelectNeighbor,
     onToggleMute,
     onTogglePanMode,
+    onToggleSuperWeapon,
     onToggleZoom,
     onTriggerAbility,
     onZoomIn,
@@ -729,6 +878,7 @@ export function useGameInput({
         pointerId: e.pointerId,
         startScreen: { x: e.clientX, y: e.clientY },
         currentScreen: { x: e.clientX, y: e.clientY },
+        maxScreenMovePx: 0,
         screenPullRadius,
         pull: { x: 0, y: 0 },
         team: snap.hud.activeTeam,
@@ -797,7 +947,28 @@ export function useGameInput({
       }
 
       const drag = dragRef.current;
-      if (!drag.active || drag.pointerId !== e.pointerId) return;
+      if (!drag.active || drag.pointerId !== e.pointerId) {
+        // Passive hover hit-test for direct on-canvas Pick-Your-Neighbor signposting
+        if (
+          screenRef.current === 'playing' &&
+          !modalOverlayOpenRef.current &&
+          !pinchRef.current.active &&
+          !panDragRef.current.active
+        ) {
+          const snap = getCurrentSnapshot();
+          if (snap && snap.hud.turnOrder === 'pick' && canLocalControl(snap)) {
+            const rect = canvas.getBoundingClientRect();
+            const worldPt = renderer.screenToWorld(e.clientX, e.clientY, rect);
+            const hit = findEligibleNeighborAtWorld(snap, worldPt);
+            updateHoveredNeighbor(hit?.id ?? null);
+          } else {
+            updateHoveredNeighbor(null);
+          }
+        } else {
+          updateHoveredNeighbor(null);
+        }
+        return;
+      }
 
       const snap = getCurrentSnapshot();
       if (
@@ -814,6 +985,13 @@ export function useGameInput({
 
       // Screen-space pull: 100% immune to camera zoom breathing, easing, and trauma shake!
       drag.currentScreen = { x: e.clientX, y: e.clientY };
+      const moveDist = Math.hypot(e.clientX - drag.startScreen.x, e.clientY - drag.startScreen.y);
+      if (moveDist > drag.maxScreenMovePx) {
+        drag.maxScreenMovePx = moveDist;
+      }
+      if (drag.maxScreenMovePx >= TAP_MAX_SCREEN_MOVE_PX) {
+        updateHoveredNeighbor(null);
+      }
       drag.pull = computeScreenSpaceSlingshotPull(drag.startScreen, drag.currentScreen, drag.screenPullRadius);
       drag.weapon = snap.hud.selectedWeapon;
 
@@ -843,9 +1021,11 @@ export function useGameInput({
       canvasRef,
       emitAimPreview,
       getCurrentSnapshot,
+      modalOverlayOpenRef,
       rendererRef,
       screenRef,
       syncZoomDisplay,
+      updateHoveredNeighbor,
     ]
   );
 
@@ -890,15 +1070,48 @@ export function useGameInput({
         return;
       }
 
+      const finalMove = Math.hypot(e.clientX - drag.startScreen.x, e.clientY - drag.startScreen.y);
+      const maxMove = Math.max(drag.maxScreenMovePx, finalMove);
       const mag = Math.hypot(drag.pull.x, drag.pull.y);
       if (mag >= MIN_PULL_DISTANCE) {
+        updateHoveredNeighbor(null);
         onFireShot(drag.team, drag.pull, snap.hud.selectedWeapon);
       } else {
         clearAimPreview(true);
+        // Short tap (<10px movement) over an eligible friendly neighbor in Pick mode selects them directly!
+        if (
+          maxMove < TAP_MAX_SCREEN_MOVE_PX &&
+          snap.hud.turnOrder === 'pick' &&
+          onSelectNeighbor &&
+          canvasRef.current &&
+          rendererRef.current
+        ) {
+          const rect = canvasRef.current.getBoundingClientRect();
+          const worldPt = rendererRef.current.screenToWorld(e.clientX, e.clientY, rect);
+          const hit = findEligibleNeighborAtWorld(snap, worldPt);
+          if (hit && hit.id !== snap.hud.activeNeighborId) {
+            updateHoveredNeighbor(null);
+            onSelectNeighbor(hit.id);
+          }
+        }
       }
     },
-    [canLocalControl, clearAimPreview, getCurrentSnapshot, onFireShot, rendererRef, screenRef]
+    [
+      canLocalControl,
+      canvasRef,
+      clearAimPreview,
+      getCurrentSnapshot,
+      onFireShot,
+      onSelectNeighbor,
+      rendererRef,
+      screenRef,
+      updateHoveredNeighbor,
+    ]
   );
+
+  const handlePointerLeave = useCallback(() => {
+    updateHoveredNeighbor(null);
+  }, [updateHoveredNeighbor]);
 
   // Dedicated cancel handler: NEVER fires a shot on interrupted OS touch/gesture!
   const handlePointerCancel = useCallback(
@@ -933,7 +1146,15 @@ export function useGameInput({
   );
 
   const canvasCursor: CanvasCursorMode =
-    screen !== 'playing' ? 'default' : isGrabbing ? 'grabbing' : panMode ? 'grab' : 'crosshair';
+    screen !== 'playing'
+      ? 'default'
+      : isGrabbing
+        ? 'grabbing'
+        : panMode
+          ? 'grab'
+          : hoveringPickable
+            ? 'pointer'
+            : 'crosshair';
 
   return {
     canvasCursor,
@@ -941,6 +1162,7 @@ export function useGameInput({
     handlePointerMove,
     handlePointerUp,
     handlePointerCancel,
+    handlePointerLeave,
     stepFrameInput,
     cancelAllInput,
   };

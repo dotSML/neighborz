@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
-import { SlidersHorizontal, Sparkles, Swords, Wind, X } from 'lucide-react';
+import { SlidersHorizontal, Sparkles, Swords, Trophy, Users, Wind, X } from 'lucide-react';
 import { CLASSIC_PARTY_MAP_IDS, HOUSE_MAP_ORDER } from '../game/houseBlueprints';
 import type {
   AiDifficulty,
   MatchRulesConfig,
   PowerUpsMode,
+  SquadArchetypePreset,
   TemplateMapId,
   TurnOrderMode,
   WindMode,
@@ -22,6 +23,8 @@ export const DEFAULT_QUICK_MATCH_RULES: MatchRulesConfig = {
   aiDifficulty: 'normal',
   bonusWeapons: true,
   magnetBombEnabled: true,
+  squadPreset: 'balanced',
+  seriesBestOf: 1,
 };
 
 export const DEFAULT_MATCH_RULES: MatchRulesConfig = DEFAULT_QUICK_MATCH_RULES;
@@ -45,6 +48,18 @@ const TEAM_PRESETS: Array<{ label: string; left: number; right: number }> = [
   { label: '4v4', left: 4, right: 4 },
   { label: '1v3', left: 1, right: 3 },
   { label: '6v6', left: 6, right: 6 },
+];
+
+const SQUAD_ARCHETYPE_OPTIONS: Array<{
+  id: SquadArchetypePreset;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'balanced', label: 'Balanced Draft', desc: 'All-rounders & support' },
+  { id: 'classic_core', label: 'Classic Core', desc: 'Bowling, bomb, anvil & cow' },
+  { id: 'trickshot', label: 'Trickshot', desc: 'Snipers, boomerang & splits' },
+  { id: 'demolition', label: 'Demolition', desc: 'Heavy explosives & burrowers' },
+  { id: 'random_draft', label: 'Random Draft', desc: 'Wild fresh weapons' },
 ];
 
 export function MatchSetupModal({
@@ -77,6 +92,9 @@ export function MatchSetupModal({
     worldMode === 'templates' &&
     enabledMaps.length === CLASSIC_PARTY_MAP_IDS.length &&
     CLASSIC_PARTY_MAP_IDS.every((id) => enabledMaps.includes(id));
+
+  const activeSquadPreset: SquadArchetypePreset = rules.squadPreset ?? 'balanced';
+  const activeSeriesBestOf: 1 | 3 = rules.seriesBestOf === 3 ? 3 : 1;
 
   return (
     <div
@@ -195,6 +213,91 @@ export function MatchSetupModal({
                   </button>
                 </div>
               </div>
+            </div>
+            {/* Squad Archetype Preset */}
+            <div className="pt-1 border-t border-[#d4b88c]/80 flex flex-col gap-1.5">
+              <span className="font-display text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-[#2563eb]" />
+                Squad Archetype Preset
+              </span>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                {SQUAD_ARCHETYPE_OPTIONS.map((opt) => {
+                  const active = activeSquadPreset === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => patch({ squadPreset: opt.id })}
+                      title={opt.desc}
+                      className={`px-2 py-1.5 rounded-xl border-2 text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                        active
+                          ? 'bg-[#2563eb] text-white border-[#1e293b] shadow-[0_2px_0_#1e293b]'
+                          : 'bg-white text-slate-800 border-[#1e293b]/45 hover:bg-amber-50'
+                      }`}
+                    >
+                      <span className="block font-display text-[11px] font-extrabold leading-tight">
+                        {opt.label}
+                      </span>
+                      <span
+                        className={`block text-[9px] font-semibold leading-tight mt-0.5 ${
+                          active ? 'text-sky-100' : 'text-slate-500'
+                        }`}
+                      >
+                        {opt.desc}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* 1b. Series Format */}
+          <div className="p-3 rounded-xl bg-white border-2 border-[#1e293b]/80 flex flex-col gap-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <Trophy className="w-3.5 h-3.5 text-amber-500" />
+              Series Format
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  {
+                    value: 1 as const,
+                    label: 'Single Match',
+                    sub: 'One-off backyard brawl',
+                  },
+                  {
+                    value: 3 as const,
+                    label: 'Best of 3 + Mutator Draft',
+                    sub: 'Trailing house drafts a street mutator each round',
+                  },
+                ]
+              ).map((opt) => {
+                const active = activeSeriesBestOf === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => patch({ seriesBestOf: opt.value })}
+                    className={`px-3 py-2 rounded-xl border-2 text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                      active
+                        ? 'bg-amber-400 text-[#0f172a] border-[#1e293b] shadow-[0_2px_0_#1e293b]'
+                        : 'bg-[#f6e7cb]/55 text-slate-800 border-slate-300 hover:bg-amber-50'
+                    }`}
+                  >
+                    <span className="block font-display text-xs font-extrabold leading-tight">
+                      {opt.label}
+                    </span>
+                    <span
+                      className={`block text-[10px] font-semibold leading-snug mt-0.5 ${
+                        active ? 'text-slate-800' : 'text-slate-500'
+                      }`}
+                    >
+                      {opt.sub}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

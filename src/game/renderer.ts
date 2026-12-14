@@ -42,19 +42,27 @@ import {
   drawAerialHaze,
   drawAmbientBiomeParticles,
   drawBlastFlashes,
+  drawBlockElementalAndStressOverlays,
   drawBonusCrateProp,
   drawBonusProjectile,
+  drawComicSpeechBubbles,
   drawGasGrillProp,
   drawGroundedContactShadow,
   drawHeldWeaponProp,
+  drawInteractivePropGlint,
   drawKoDizzyStars,
   drawLastShotGhostArc,
+  drawNeighborStatusAuras,
   drawOffscreenProjectileIndicators,
+  drawPendingStormWarning,
+  drawPickableNeighborRing,
   drawScreenExposureFlash,
   drawShooterNameplateAndArrow,
   drawShooterSpotlight,
   drawSlingshotSnapBack,
+  drawSteelReinforcedBlock,
   drawTrampolineShield,
+  drawWeaponSmartSightline,
   drawWindStreaks,
 } from './render/drawExtras.ts';
 import {
@@ -143,6 +151,7 @@ export class GameRenderer {
   private slingshotSnapDir: Vec2 = { x: 1, y: 0 };
   private allyCheerTeam: TeamId | null = null;
   private allyCheerTimer = 0;
+  private hoveredNeighborId: string | null = null;
 
   // Per-house structural caches keyed by `snap.structureVersion` for 120fps rendering
   private wallpaperSpanCache = new Map<string, { version: number; spans: VisibleWallpaperSpan[] }>();
@@ -191,6 +200,14 @@ export class GameRenderer {
     directorSetPeekMap(this.director, peeking);
   }
 
+  public setHoveredNeighbor(id: string | null): void {
+    this.hoveredNeighborId = id;
+  }
+
+  public getHoveredNeighbor(): string | null {
+    return this.hoveredNeighborId;
+  }
+
   public resetUserCamera(): void {
     resetCameraDirector(this.director, null, undefined, false);
     this.syncCameraFromDirector();
@@ -211,6 +228,7 @@ export class GameRenderer {
     this.slingshotSnapTimer = 0;
     this.allyCheerTeam = null;
     this.allyCheerTimer = 0;
+    this.hoveredNeighborId = null;
     this.wallpaperSpanCache.clear();
     this.supportCacheVersion.clear();
     this.supportCacheValues.clear();
@@ -228,22 +246,38 @@ export class GameRenderer {
       this.slingshotSnapOrigin = { x: evt.x, y: evt.y };
       this.slingshotSnapDir = { x: -vx / mag, y: -vy / mag };
       this.slingshotSnapTimer = evt.weapon === 'sniper' || evt.weapon === 'babzooka' ? 0 : 0.18;
-    } else if (evt.type === 'explosion' || evt.type === 'donkey_smash' || evt.type === 'magnet_burst' || evt.type === 'storm_strike') {
+    } else if (
+      evt.type === 'explosion' ||
+      evt.type === 'donkey_smash' ||
+      evt.type === 'magnet_burst' ||
+      evt.type === 'storm_strike' ||
+      evt.type === 'volcano_erupt' ||
+      evt.type === 'hype_ready' ||
+      evt.type === 'last_stand'
+    ) {
       const power = evt.intensity ?? 1;
-      const isWmd = evt.weapon === 'holy' || evt.weapon === 'donkey' || evt.type === 'storm_strike';
+      const isWmd =
+        evt.weapon === 'holy' ||
+        evt.weapon === 'donkey' ||
+        evt.type === 'storm_strike' ||
+        evt.type === 'volcano_erupt' ||
+        evt.type === 'hype_ready' ||
+        evt.type === 'last_stand';
       if (isWmd || power >= 1.1) {
         const flashScale = this.director.reducedShake ? 0.35 : 1.0;
-        const targetAlpha = (isWmd ? 0.25 : 0.16) * flashScale;
+        const targetAlpha = (isWmd ? 0.24 : 0.16) * flashScale;
         if (targetAlpha > this.screenFlashAlpha) {
           this.screenFlashAlpha = targetAlpha;
           this.screenFlashColor =
-            evt.weapon === 'holy'
+            evt.weapon === 'holy' || evt.type === 'hype_ready'
               ? '#fef9c3'
               : evt.type === 'magnet_burst'
                 ? '#e9d5ff'
                 : evt.type === 'storm_strike'
                   ? '#e0f2fe'
-                  : '#fff7ed';
+                  : evt.type === 'volcano_erupt' || evt.type === 'last_stand'
+                    ? '#fed7aa'
+                    : '#fff7ed';
         }
       }
     } else if (evt.type === 'ko') {
@@ -512,6 +546,11 @@ export class GameRenderer {
       }
     }
 
+    // 4e. Telegraphed Sudden Death next-turn storm column warning!
+    if (!isTitleMode && typeof snap.hud.pendingStormX === 'number' && Number.isFinite(snap.hud.pendingStormX)) {
+      drawPendingStormWarning(ctx, snap.hud.pendingStormX, nowSec, this.camera.zoom);
+    }
+
     // 5. Destructible house blocks & real colliding rigid-body rubble (AABB frustum-culled for 120fps!)
     const vb = this.viewBounds;
     for (let i = 0; i < snap.blocks.length; i++) {
@@ -537,9 +576,10 @@ export class GameRenderer {
       }
     }
 
-    // 6. Feuding Neighbors (multi-projectile panic, active spotlight in BOTH aiming & ai_thinking, anticipation pose!)
+    // 6. Feuding Neighbors (multi-projectile panic, active spotlight, pick-mode rings, status auras & threat badges!)
     const isAiTurn = snap.hud.phase === 'ai_thinking';
     const isShooterTurnPhase = snap.hud.phase === 'aiming' || isAiTurn;
+    const isPickAiming = !isTitleMode && snap.hud.turnOrder === 'pick' && snap.hud.phase === 'aiming';
     for (const nbr of snap.neighbors) {
       let nearestThreat: ProjectileState | null = null;
       let nearestDist = 230;
@@ -554,6 +594,15 @@ export class GameRenderer {
       }
       const isActive = !isTitleMode && nbr.id === snap.hud.activeNeighborId && isShooterTurnPhase;
       const cheering = !isTitleMode && this.allyCheerTeam === nbr.team && this.allyCheerTimer > 0;
+      const isOvercharged = !isTitleMode && isActive && Boolean(snap.hud.overchargeTeam?.[nbr.team]);
+      const pendingWmd = snap.hud.pendingSuperWeapon?.[nbr.team] ?? null;
+      const hasWmdCrown = Boolean(!isTitleMode && isActive && pendingWmd && snap.hud.selectedWeapon === pendingWmd);
+      const isEnemyOfActive = !isTitleMode && nbr.team !== snap.hud.activeTeam;
+
+      if (isPickAiming && nbr.alive && nbr.team === snap.hud.activeTeam && !isActive) {
+        drawPickableNeighborRing(ctx, nbr, this.hoveredNeighborId === nbr.id, nowSec, this.camera.zoom);
+      }
+
       this.drawNeighbor(
         ctx,
         nbr,
@@ -563,23 +612,26 @@ export class GameRenderer {
         isActive ? snap.aim : null,
         isActive ? snap.hud.selectedWeapon : nbr.signatureWeapon,
         isAiTurn,
-        cheering
+        cheering,
+        isOvercharged,
+        hasWmdCrown,
+        isEnemyOfActive
       );
     }
 
-    // 7. Last-shot memory ghost arc, slingshot snap-back recoil, & active aiming sightline
+    // 7. Last-shot memory ghost arc, slingshot snap-back recoil, & weapon-smart aiming sightline
     const gravityMult = snap.hud.activeAnomaly?.kind === 'moon_gravity' ? 0.58 : 1;
     if (!isTitleMode && snap.hud.phase === 'aiming' && snap.lastShotPull) {
       const prevShot = snap.lastShotPull[snap.hud.activeTeam];
       if (prevShot) {
-        drawLastShotGhostArc(ctx, prevShot, snap.hud.wind, gravityMult);
+        drawLastShotGhostArc(ctx, prevShot, snap.hud.wind, gravityMult, this.camera.zoom);
       }
     }
     if (!isTitleMode && this.slingshotSnapTimer > 0) {
       drawSlingshotSnapBack(ctx, this.slingshotSnapOrigin, this.slingshotSnapDir, this.slingshotSnapTimer);
     }
     if (snap.aim && snap.aim.active && !isTitleMode) {
-      this.drawAimPreview(ctx, snap.aim, snap.hud.wind, gravityMult, nowSec);
+      this.drawAimPreview(ctx, snap.aim, snap.hud.wind, gravityMult, nowSec, snap);
     }
 
     // 8. Drifting Sky Surprises (Hot-Air Mystery Balloons & Parachute Airdrop Crates!)
@@ -599,8 +651,8 @@ export class GameRenderer {
       this.drawShockwaves(ctx, snap.shockwaves);
     }
 
-    // 10. Blast core flashes, shockwave rings, pooled particles & floating callouts
-    this.drawEffects(ctx, particles);
+    // 10. Blast core flashes, shockwave rings, pooled particles, callouts & comic speech bubbles
+    this.drawEffects(ctx, particles, snap.neighbors);
 
     ctx.restore();
 
@@ -4118,6 +4170,8 @@ export class GameRenderer {
 
     if (blk.material === 'prop') {
       this.drawPropBlock(ctx, blk, hw, hh, nowSec);
+    } else if (blk.material === 'steel') {
+      drawSteelReinforcedBlock(ctx, blk, hw, hh);
     } else if (style === 'canopy') {
       // Billowing layered emerald oak leaf canopy bough!
       ctx.fillStyle = '#2f8544';
@@ -4248,35 +4302,27 @@ export class GameRenderer {
       ctx.ellipse(-hw + 5, -hh * 0.3, 4, 9, 0.2, 0, Math.PI * 2);
       ctx.ellipse(hw - 5, hh * 0.25, 3.5, 8, -0.2, 0, Math.PI * 2);
       ctx.fill();
-    } else if (style === 'steel' || (style === 'standard' && blk.material === 'steel')) {
-      // Sleek reinforced brushed steel girder with metallic sheen & rivets
-      ctx.fillStyle = blk.material === 'roof' ? '#64748b' : blk.material === 'steel' ? '#64748b' : '#94a3b8';
-      ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 2.3;
+    } else if (style === 'steel') {
+      // Decorative painted brushed-aluminum / slate architectural siding (visibly lighter than true dark-gunmetal `material === 'steel'` armor!)
+      ctx.fillStyle = blk.material === 'roof' ? '#94a3b8' : '#cbd5e1';
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 2.1;
       ctx.beginPath();
       ctx.roundRect(-hw, -hh, blk.w, blk.h, 3);
       ctx.fill();
       ctx.stroke();
 
-      // Metallic diagonal sheen
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
-      ctx.fillRect(-hw + 3, -hh + 3, blk.w - 6, Math.min(6, blk.h * 0.28));
+      // Light trim highlight
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+      ctx.fillRect(-hw + 3, -hh + 3, blk.w - 6, Math.min(5, blk.h * 0.24));
 
-      // Subtle glowing cyan/team lab strip
-      ctx.fillStyle = blk.team === 'left' ? '#38bdf8' : '#22d3ee';
+      // Subtle painted lab accent stripe
+      ctx.fillStyle = blk.team === 'left' ? '#7dd3fc' : '#67e8f9';
       if (blk.w > blk.h) {
         ctx.fillRect(-hw + 12, -1.5, blk.w - 24, 3);
       } else {
         ctx.fillRect(-1.5, -hh + 14, 3, blk.h - 28);
       }
-      // Corner rivets
-      ctx.fillStyle = '#334155';
-      ctx.beginPath();
-      ctx.arc(-hw + 5, -hh + 5, 2, 0, Math.PI * 2);
-      ctx.arc(hw - 5, -hh + 5, 2, 0, Math.PI * 2);
-      ctx.arc(-hw + 5, hh - 5, 2, 0, Math.PI * 2);
-      ctx.arc(hw - 5, hh - 5, 2, 0, Math.PI * 2);
-      ctx.fill();
     } else if (style === 'stained_glass') {
       // Jewel-toned gothic stained glass window with golden lead muntins!
       const paneColors = ['#f59e0b', '#ec4899', '#38bdf8', '#a855f7'];
@@ -5857,6 +5903,14 @@ export class GameRenderer {
       ctx.fill();
     }
 
+    // Tactical elemental (fire/electric), critical load-bearing stress, overhang creak & interactive prop glints!
+    if (blk.material === 'prop') {
+      drawInteractivePropGlint(ctx, blk, hw, hh, nowSec);
+    }
+    if (blk.burning || blk.electrified || blk.criticalWeak || blk.overhangCreaking || blk.loadBearing) {
+      drawBlockElementalAndStressOverlays(ctx, blk, hw, hh, nowSec);
+    }
+
     ctx.restore();
   }
 
@@ -6543,7 +6597,10 @@ export class GameRenderer {
     activeAim: AimPreview | null = null,
     activeWeapon: WeaponId = nbr.signatureWeapon,
     isAiThinking = false,
-    cheering = false
+    cheering = false,
+    isOvercharged = false,
+    hasWmdCrown = false,
+    isEnemyOfActive = false
   ): void {
     if (!nbr.alive && nbr.koTimer <= 0) return;
 
@@ -6563,12 +6620,15 @@ export class GameRenderer {
     const strainTrembleY = aimPower > 0.9 ? Math.cos(nowSec * 64) * 1.1 * ((aimPower - 0.9) / 0.1) : 0;
     const anticipationAngle = -facing * aimPower * 0.24;
 
-    // Soft grounded contact shadow & active shooter pulsing spotlight behind body
+    // Soft grounded contact shadow, active shooter pulsing spotlight & gameplay status auras behind body
     if (nbr.alive && Math.abs(nbr.angle) < 0.35) {
       drawGroundedContactShadow(ctx, nbr.x, nbr.y + 20 * bScale, 17 * bScale, 0.28);
     }
     if (isActiveShooter && nbr.alive) {
       drawShooterSpotlight(ctx, nbr, nowSec);
+    }
+    if (nbr.alive && (isOvercharged || nbr.lastStandActive || (nbr.bracedTurns ?? 0) > 0 || hasWmdCrown)) {
+      drawNeighborStatusAuras(ctx, nbr, nowSec, isOvercharged, hasWmdCrown);
     }
 
     ctx.save();
@@ -6773,9 +6833,17 @@ export class GameRenderer {
       ctx.fillRect(-13, -20, 26, 5);
     }
 
-    // Readied signature weapon held cleanly by active shooter!
-    if (isActiveShooter && nbr.alive) {
-      drawHeldWeaponProp(ctx, activeWeapon, facing, aimPower);
+    // Readied signature weapon held cleanly by active shooter, and miniature holstered weapon on ALL living neighbors!
+    if (nbr.alive) {
+      if (isActiveShooter) {
+        drawHeldWeaponProp(ctx, activeWeapon, facing, aimPower);
+      } else {
+        ctx.save();
+        ctx.globalAlpha = (nbr.cooldownTurns ?? 0) > 0 ? 0.42 : 0.72;
+        ctx.scale(0.78, 0.78);
+        drawHeldWeaponProp(ctx, nbr.signatureWeapon, facing, 0);
+        ctx.restore();
+      }
     }
 
     ctx.restore();
@@ -6806,20 +6874,51 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // Non-rotated floating indicator & mini HP bar
+    // Zoom-compensated floating HP/shield bar & pulsing critical-execute threat marker (<= 25 HP!)
     if (nbr.alive && (nbr.hp < nbr.maxHp || (nbr.shieldHp ?? 0) > 0)) {
-      const bw = 38;
-      const bh = 6;
-      const ratio = Math.max(0, nbr.hp / nbr.maxHp);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
-      ctx.fillRect(nbr.x - bw / 2, nbr.y - 44, bw, bh);
+      const barScale = computeZoomLabelScale(this.camera.zoom, 0.92, 2.1);
+      const bw = 40;
+      const bh = 6.5;
+      const ratio = Math.max(0, nbr.hp / Math.max(1, nbr.maxHp));
+      const isCritical = isEnemyOfActive && nbr.hp <= 25;
+
+      ctx.save();
+      ctx.translate(nbr.x, nbr.y - 44 * bScale);
+      ctx.scale(barScale, barScale);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.strokeStyle = isCritical ? '#ef4444' : 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = isCritical ? 1.6 : 1;
+      ctx.beginPath();
+      ctx.roundRect(-bw / 2, -bh / 2, bw, bh, 3);
+      ctx.fill();
+      ctx.stroke();
+
       ctx.fillStyle = ratio > 0.5 ? '#22c55e' : ratio > 0.25 ? '#f59e0b' : '#ef4444';
-      ctx.fillRect(nbr.x - bw / 2 + 1, nbr.y - 43, (bw - 2) * ratio, bh - 2);
+      ctx.fillRect(-bw / 2 + 1.2, -bh / 2 + 1.2, (bw - 2.4) * ratio, bh - 2.4);
+
       if ((nbr.shieldHp ?? 0) > 0) {
         const sRatio = Math.min(1, (nbr.shieldHp ?? 0) / 40);
         ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(nbr.x - bw / 2 + 1, nbr.y - 48, (bw - 2) * sRatio, 3);
+        ctx.fillRect(-bw / 2 + 1.2, -bh / 2 - 4, (bw - 2.4) * sRatio, 3);
       }
+
+      if (isCritical) {
+        // Pulsing red one-shot execution alert badge!
+        const pulse = 0.5 + 0.5 * Math.sin(nowSec * 12);
+        ctx.fillStyle = `rgba(239, 68, 68, ${(0.75 + pulse * 0.25).toFixed(2)})`;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(bw / 2 + 8, 0, 5.2 + pulse * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '900 8px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('!', bw / 2 + 8, 0.5);
+      }
+      ctx.restore();
     }
 
     if (isActiveShooter && nbr.alive) {
@@ -6832,7 +6931,8 @@ export class GameRenderer {
     aim: AimPreview,
     wind: number,
     gravityMult = 1,
-    nowSec = 0
+    nowSec = 0,
+    snap?: WorldSnapshot
   ): void {
     const { velocity, powerRatio, valid } = computeSlingshotVelocity(aim.pull, aim.weapon);
     const pullMag = Math.min(MAX_PULL_DISTANCE, Math.hypot(aim.pull.x, aim.pull.y));
@@ -6863,43 +6963,14 @@ export class GameRenderer {
     ctx.lineTo(aim.origin.x + 10, aim.origin.y - 10);
     ctx.stroke();
 
-    // Extended trajectory sightline (full pierce laser for Sniper; 45-step fading dotted arc for ballistic weapons)
+    // Collision-aware weapon-smart sightline (first-hit reticle, wind drift stub, steel bounce, portal exit & blast rings!)
     if (valid) {
-      const steps = aim.weapon === 'sniper' ? 54 : 45;
-      const pts = predictTrajectory(aim.origin, velocity, wind, steps, 1 / 42, aim.weapon, gravityMult);
-      const isMoonG = gravityMult < 0.9;
-
-      if (aim.weapon === 'sniper' && pts.length > 1) {
-        // Glowing crimson sniper laser sightline + end crosshair reticle!
-        ctx.save();
-        ctx.strokeStyle = 'rgba(239, 68, 68, 0.32)';
-        ctx.lineWidth = 8;
-        ctx.beginPath();
-        ctx.moveTo(aim.origin.x, aim.origin.y);
-        for (let i = 0; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(248, 113, 113, 0.92)';
-        ctx.lineWidth = 2.6;
-        ctx.setLineDash([14, 8]);
-        ctx.beginPath();
-        ctx.moveTo(aim.origin.x, aim.origin.y);
-        for (let i = 0; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        const tip = pts[pts.length - 1];
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.arc(tip.x, tip.y, 13, 0, Math.PI * 2);
-        ctx.moveTo(tip.x - 19, tip.y);
-        ctx.lineTo(tip.x + 19, tip.y);
-        ctx.moveTo(tip.x, tip.y - 19);
-        ctx.lineTo(tip.x, tip.y + 19);
-        ctx.stroke();
-        ctx.restore();
+      if (snap) {
+        drawWeaponSmartSightline(ctx, aim, velocity, wind, gravityMult, snap, nowSec);
       } else {
+        const steps = aim.weapon === 'sniper' ? 54 : 45;
+        const pts = predictTrajectory(aim.origin, velocity, wind, steps, 1 / 42, aim.weapon, gravityMult);
+        const isMoonG = gravityMult < 0.9;
         for (let i = 0; i < pts.length; i++) {
           const pt = pts[i];
           const alpha = Math.max(0.1, 1 - i / pts.length);
@@ -7975,7 +8046,11 @@ export class GameRenderer {
     }
   }
 
-  private drawEffects(ctx: CanvasRenderingContext2D, pool: ParticlePool): void {
+  private drawEffects(
+    ctx: CanvasRenderingContext2D,
+    pool: ParticlePool,
+    neighbors: ReadonlyArray<NeighborState> = []
+  ): void {
     // Incandescent radial blast core flashes
     drawBlastFlashes(ctx, pool.flashes);
 
@@ -8078,6 +8153,9 @@ export class GameRenderer {
       ctx.fillText(c.text, 0, 0);
       ctx.restore();
     }
+
+    // Pooled comic speech bubbles anchored live to speaking neighbors!
+    drawComicSpeechBubbles(ctx, pool.speechBubbles, neighbors, this.camera.zoom);
   }
 
   /**

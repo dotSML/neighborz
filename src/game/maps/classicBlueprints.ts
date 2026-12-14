@@ -238,7 +238,7 @@ export const CLASSIC_PARTY_MAPS: Record<
       { x: -66, y: -342, w: 20, h: 108, material: 'glass' },
       { x: 66, y: -342, w: 20, h: 108, material: 'glass' },
       { x: 202, y: -342, w: 20, h: 108, material: 'glass' },
-      { x: 0, y: -315, w: 44, h: 54, material: 'prop', propKind: 'chandelier' },
+      { x: 0, y: -369, w: 44, h: 54, material: 'prop', propKind: 'chandelier' },
       // Story 3 ceiling (y: -396..-418)
       { x: 0, y: -407, w: 444, h: 22, material: 'wood' },
 
@@ -329,7 +329,7 @@ export const CLASSIC_PARTY_MAPS: Record<
       { x: 164, y: -63, w: 24, h: 126, material: 'brick', style: 'marble_colonnade' },
       { x: 326, y: -63, w: 22, h: 126, material: 'glass' },
       { x: -245, y: -20, w: 52, h: 40, material: 'prop', propKind: 'couch' },
-      { x: 0, y: -27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' },
+      { x: -36, y: -99, w: 44, h: 54, material: 'prop', propKind: 'chandelier' },
       { x: 80, y: -24, w: 34, h: 48, material: 'prop', propKind: 'gas_grill' },
       // Story 1 twin slabs with tight 2px seam (y: -126..-148)
       { x: -176, y: -137, w: 350, h: 22, material: 'wood' },

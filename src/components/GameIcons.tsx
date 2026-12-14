@@ -1,5 +1,35 @@
 import { useEffect, useRef, useState } from 'react';
-import type { WeaponId } from '../game/types';
+import type { NeighborPassiveId, WeaponId } from '../game/types';
+
+export const NEIGHBOR_PASSIVE_META: Record<
+  NeighborPassiveId,
+  { label: string; shortLabel: string; desc: string; color: string }
+> = {
+  hard_hat: {
+    label: 'Hard Hat',
+    shortLabel: 'ARMOR',
+    desc: '-40% falling debris crush damage',
+    color: '#eab308',
+  },
+  glass_cannon: {
+    label: 'Glass Cannon',
+    shortLabel: 'PWR+',
+    desc: '+15% direct shot power, lower max HP',
+    color: '#ef4444',
+  },
+  shield_tech: {
+    label: 'Shield Tech',
+    shortLabel: 'SHLD',
+    desc: 'Starts with a 20 HP energy forcefield',
+    color: '#0ea5e9',
+  },
+  medic_chef: {
+    label: 'Medic Chef',
+    shortLabel: 'HEAL',
+    desc: 'Heals lowest-HP ally +8 HP on direct hits',
+    color: '#10b981',
+  },
+};
 
 export function TitleCrestSvg({
   className = 'w-full max-w-[540px] h-auto drop-shadow-[0_6px_0_rgba(24,32,42,0.42)]',
@@ -282,6 +312,12 @@ export interface VitalityPipProps {
   weaponLabel?: string;
   isActive?: boolean;
   shieldHp?: number;
+  cooldownTurns?: number;
+  bracedTurns?: number;
+  lastStandActive?: boolean;
+  passiveId?: NeighborPassiveId;
+  weapon?: WeaponId;
+  compactWeaponBadge?: boolean;
   onClick?: () => void;
   selectable?: boolean;
 }
@@ -295,35 +331,64 @@ export function VitalityPip({
   weaponLabel,
   isActive = false,
   shieldHp = 0,
+  cooldownTurns = 0,
+  bracedTurns = 0,
+  lastStandActive = false,
+  passiveId,
+  weapon,
+  compactWeaponBadge = false,
   onClick,
   selectable = false,
 }: VitalityPipProps) {
   const prevHpRef = useRef(hp);
+  const damageTimerRef = useRef<number | null>(null);
   const [damageDelta, setDamageDelta] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (damageTimerRef.current !== null) window.clearTimeout(damageTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const prev = prevHpRef.current;
     prevHpRef.current = hp;
     if (hp < prev) {
+      if (damageTimerRef.current !== null) window.clearTimeout(damageTimerRef.current);
       setDamageDelta(Math.round(prev - hp));
-      const timer = window.setTimeout(() => setDamageDelta(null), 650);
-      return () => window.clearTimeout(timer);
+      damageTimerRef.current = window.setTimeout(() => {
+        damageTimerRef.current = null;
+        setDamageDelta(null);
+      }, 650);
+    } else if (hp > prev) {
+      if (damageTimerRef.current !== null) {
+        window.clearTimeout(damageTimerRef.current);
+        damageTimerRef.current = null;
+      }
+      setDamageDelta(null);
     }
-    return undefined;
   }, [hp]);
 
   const ratio = alive ? Math.max(0, Math.min(1, hp / Math.max(1, maxHp))) : 0;
   const state = !alive ? 'empty' : ratio > 0.6 ? 'full' : 'cracked';
   const hasShield = alive && shieldHp > 0;
+  const isBraced = alive && bracedTurns > 0;
+  const isCoolingDown = alive && cooldownTurns > 0;
+  const isLastStand = alive && lastStandActive;
   const isFlashing = damageDelta !== null;
   const hpBarColor = ratio > 0.55 ? '#16a34a' : ratio > 0.28 ? '#f59e0b' : '#dc2626';
+  const passiveMeta = passiveId ? NEIGHBOR_PASSIVE_META[passiveId] : null;
 
   const titleParts = [
     weaponLabel ? `${name} (${weaponLabel})` : name,
     alive ? `${Math.round(hp)}/${maxHp} HP` : 'KO',
   ];
   if (hasShield) titleParts.push(`Shield +${Math.round(shieldHp)}`);
-  if (selectable && alive) titleParts.push('Click to select shooter');
+  if (isBraced) titleParts.push(`Braced (${bracedTurns}T · -50% DMG)`);
+  if (isLastStand) titleParts.push('LAST STAND (+20% Power & Aura)');
+  if (passiveMeta) titleParts.push(`${passiveMeta.label}: ${passiveMeta.desc}`);
+  if (isCoolingDown) titleParts.push(`RELOAD (${cooldownTurns}T)`);
+  else if (selectable && alive) titleParts.push('Click to select shooter');
   const titleText = titleParts.join(' · ');
 
   const pipBody = (
@@ -336,14 +401,15 @@ export function VitalityPip({
           }`}
           aria-hidden="true"
         >
-          {hasShield && (
+          {(hasShield || isBraced) && (
             <circle
               cx="12"
               cy="12"
               r="10.8"
-              fill="rgba(56, 189, 248, 0.22)"
-              stroke="#0ea5e9"
-              strokeWidth="2.1"
+              fill={isBraced ? 'rgba(14, 165, 233, 0.28)' : 'rgba(56, 189, 248, 0.22)'}
+              stroke={isBraced ? '#38bdf8' : '#0ea5e9'}
+              strokeWidth={isBraced ? '2.4' : '2.1'}
+              strokeDasharray={isBraced ? '4 2' : undefined}
             />
           )}
           {state === 'empty' ? (
@@ -363,7 +429,7 @@ export function VitalityPip({
                 cy="12"
                 r="8.8"
                 fill={isFlashing ? '#ef4444' : teamColor}
-                stroke={hasShield ? '#bae6fd' : '#0f172a'}
+                stroke={isLastStand ? '#fde047' : hasShield || isBraced ? '#bae6fd' : '#0f172a'}
                 strokeWidth="2.2"
               />
               <path
@@ -382,9 +448,32 @@ export function VitalityPip({
                   strokeLinejoin="round"
                 />
               )}
+              {isBraced && (
+                <path
+                  d="M12 7 L15.5 9 V12.5 C15.5 14.8 13.8 16.4 12 17.2 C10.2 16.4 8.5 14.8 8.5 12.5 V9 Z"
+                  fill="rgba(224, 242, 254, 0.85)"
+                  stroke="#0369a1"
+                  strokeWidth="1.2"
+                />
+              )}
             </>
           )}
         </svg>
+
+        {compactWeaponBadge && weapon && alive && (
+          <span className="pointer-events-none absolute -bottom-1 -right-1 w-3 h-3 rounded-full bg-[#0f172a] border border-white flex items-center justify-center">
+            <WeaponIcon weapon={weapon} className="w-2.5 h-2.5" />
+          </span>
+        )}
+
+        {isCoolingDown && (
+          <span
+            aria-label="Reloading"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-full bg-slate-950/60 text-amber-200 font-mono-num text-[7px] font-black leading-none"
+          >
+            {cooldownTurns}
+          </span>
+        )}
 
         {damageDelta !== null && (
           <span className="pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 px-1 rounded bg-red-600 text-white font-mono-num text-[8px] font-black leading-tight shadow-sm whitespace-nowrap">
@@ -400,40 +489,49 @@ export function VitalityPip({
             className="h-full rounded-full transition-all duration-200"
             style={{
               width: `${Math.max(8, Math.round(ratio * 100))}%`,
-              backgroundColor: hasShield ? '#0ea5e9' : hpBarColor,
+              backgroundColor: isBraced || hasShield ? '#0ea5e9' : hpBarColor,
             }}
           />
         )}
       </div>
 
-      <span className="hidden xl:inline font-mono-num text-[9px] font-bold text-slate-900 leading-none">
-        {alive ? `${Math.round(hp)}` : 'KO'}
+      <span className="hidden xl:inline font-mono-num text-[8.5px] font-bold text-slate-900 leading-none">
+        {!alive ? 'KO' : isCoolingDown ? 'RELOAD' : `${Math.round(hp)}`}
       </span>
     </>
   );
 
   const baseClass = `relative flex flex-col items-center gap-0.5 rounded-md xl:rounded-lg px-0.5 py-0.5 transition-all ${
+    isCoolingDown ? 'opacity-55 grayscale-[35%]' : ''
+  } ${
     isFlashing
       ? 'ring-2 ring-red-500 bg-red-100/90'
-      : isActive && alive
-        ? 'ring-2 ring-amber-400 bg-amber-100/90 scale-105 shadow-xs'
-        : hasShield
-          ? 'ring-1 ring-sky-400/80 bg-sky-50/70'
-          : ''
+      : isLastStand
+        ? 'ring-2 ring-orange-500 bg-amber-100/95 shadow-xs'
+        : isActive && alive
+          ? 'ring-2 ring-amber-400 bg-amber-100/90 scale-105 shadow-xs'
+          : isBraced || hasShield
+            ? 'ring-1 ring-sky-400/90 bg-sky-50/75'
+            : ''
   }`;
 
   if (selectable && alive && onClick) {
     return (
       <button
         type="button"
-        aria-label={`Select ${name} (${weaponLabel ?? 'neighbor'}, ${Math.round(hp)} HP)`}
+        disabled={isCoolingDown}
+        aria-label={`Select ${name} (${weaponLabel ?? 'neighbor'}, ${Math.round(hp)} HP${isCoolingDown ? ', reloading' : ''})`}
         aria-pressed={isActive}
         title={titleText}
         onClick={(e) => {
           e.currentTarget.blur();
-          onClick();
+          if (!isCoolingDown) onClick();
         }}
-        className={`${baseClass} cursor-pointer hover:bg-amber-100/80 hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb]`}
+        className={`${baseClass} ${
+          isCoolingDown
+            ? 'cursor-not-allowed'
+            : 'cursor-pointer hover:bg-amber-100/80 hover:scale-105 active:scale-95'
+        } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb]`}
       >
         {pipBody}
       </button>

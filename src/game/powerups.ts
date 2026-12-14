@@ -51,9 +51,57 @@ export const POWERUP_META: Record<
   },
 };
 
-export function pickCratePowerUp(rng: () => number): PowerUpKind {
-  const idx = Math.floor(rng() * POWERUP_ORDER.length) % POWERUP_ORDER.length;
-  return POWERUP_ORDER[idx];
+export interface CratePowerUpContext {
+  earningTeam?: TeamId;
+  aliveDiff?: number; // earningTeamAlive - rivalTeamAlive
+  lastPowerUp?: PowerUpKind | null;
+  houseIntegrityPct?: number;
+}
+
+/**
+ * Picks a Golden Crate power-up with lightweight anti-snowball & comeback state weighting:
+ * - Prevents leaders (`aliveDiff >= 1`) from rolling back-to-back `double_overcharge`.
+ * - Favors `duct_tape_repair` & `trampoline_shield` when trailing or damaged.
+ * - Avoids immediate duplicate rolls when `lastPowerUp` is provided.
+ */
+export function pickCratePowerUp(rng: () => number, ctx?: CratePowerUpContext): PowerUpKind {
+  if (!ctx) {
+    const idx = Math.floor(rng() * POWERUP_ORDER.length) % POWERUP_ORDER.length;
+    return POWERUP_ORDER[idx];
+  }
+
+  const aliveDiff = ctx.aliveDiff ?? 0;
+  const integrity = ctx.houseIntegrityPct ?? 100;
+  const weighted: Array<{ kind: PowerUpKind; weight: number }> = POWERUP_ORDER.map((kind) => {
+    let weight = 1.0;
+    if (ctx.lastPowerUp && kind === ctx.lastPowerUp) {
+      weight = kind === 'double_overcharge' && aliveDiff >= 1 ? 0 : 0.2;
+    }
+    if (kind === 'double_overcharge' && aliveDiff >= 1) {
+      weight *= 0.45;
+    }
+    if (kind === 'duct_tape_repair' && (integrity < 78 || aliveDiff < 0)) {
+      weight *= 1.65;
+    }
+    if (kind === 'trampoline_shield' && aliveDiff < 0) {
+      weight *= 1.45;
+    }
+    if (kind === 'sky_bomb_rain' && aliveDiff <= 0) {
+      weight *= 1.25;
+    }
+    return { kind, weight };
+  });
+
+  const total = weighted.reduce((acc, w) => acc + w.weight, 0);
+  if (total <= 0) {
+    return POWERUP_ORDER[0];
+  }
+  let roll = Math.max(0, Math.min(0.999999, rng())) * total;
+  for (const item of weighted) {
+    roll -= item.weight;
+    if (roll <= 0) return item.kind;
+  }
+  return weighted[weighted.length - 1].kind;
 }
 
 /**
@@ -80,18 +128,17 @@ export function computeWindForMode(
 }
 
 /**
- * Gust Shifter: immediately flips wind strongly against the opponent team!
+ * Gust Shifter: ALWAYS shifts wind strongly in favor of the earning team
+ * (pushing away from their house to carry their shots & oppose rival shots)!
  */
 export function computeGustShiftWind(
-  currentWind: number,
+  _currentWind: number,
   earningTeam: TeamId,
   rand01: number
 ): number {
-  // Blow opposite current wind (or push back against rival's shots toward earningTeam!)
-  const pushAwayFromEarning = earningTeam === 'left' ? 1 : -1;
-  const flipSign = Math.abs(currentWind) >= 1.5 ? -Math.sign(currentWind) : pushAwayFromEarning;
+  const favorableSign = earningTeam === 'left' ? 1 : -1;
   const strength = 7.4 + rand01 * 1.6; // 7.4 .. 9.0
-  return Math.round(flipSign * strength * 10) / 10;
+  return Math.round(favorableSign * strength * 10) / 10;
 }
 
 /**

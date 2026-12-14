@@ -22,6 +22,7 @@ import type {
 } from './types.ts';
 
 const PORTAL_SNAP_DIST_SQ = 250 * 250;
+const NEIGHBOR_HOP_SNAP_DIST_SQ = 140 * 140;
 
 export interface NetworkCallbacks {
   onWelcome?: (playerId: string) => void;
@@ -360,10 +361,16 @@ export class MultiplayerClient {
     const neighbors = this.currSnap.neighbors.map((n) => {
       const p = this.prevNeighborsMap.get(n.id);
       if (!p) return n;
+      const dx = n.x - p.x;
+      const dy = n.y - p.y;
+      // Snap instead of sliding through walls when a neighbor uses tactical Room-Hop
+      if (dx * dx + dy * dy > NEIGHBOR_HOP_SNAP_DIST_SQ) {
+        return n;
+      }
       return {
         ...n,
-        x: p.x + (n.x - p.x) * alpha,
-        y: p.y + (n.y - p.y) * alpha,
+        x: p.x + dx * alpha,
+        y: p.y + dy * alpha,
         angle: lerpAngle(p.angle, n.angle, alpha),
         squash: (p.squash ?? 0) + ((n.squash ?? 0) - (p.squash ?? 0)) * alpha,
       };
@@ -504,5 +511,17 @@ export class MultiplayerClient {
     } else {
       this.send({ type: 'trigger_ability' });
     }
+  }
+
+  public roomHop(spotIndex?: number): void {
+    if (typeof spotIndex === 'number' && Number.isInteger(spotIndex) && spotIndex >= 0) {
+      this.send({ type: 'room_hop', spotIndex });
+    } else {
+      this.send({ type: 'room_hop' });
+    }
+  }
+
+  public brace(): void {
+    this.send({ type: 'brace' });
   }
 }

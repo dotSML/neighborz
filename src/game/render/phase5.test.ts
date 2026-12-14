@@ -3,10 +3,35 @@ import test from 'node:test';
 import { computePartyAwards } from '../awards.ts';
 import { SoundEngine, computeSpatialPan } from '../audio.ts';
 import { GROUND_Y, LEFT_HOUSE_X, RIGHT_HOUSE_X, WORLD_WIDTH } from '../constants.ts';
+import { HOUSE_MAP_ORDER } from '../houseBlueprints.ts';
+import {
+  getDailyChallengeSpec,
+  getDailyDateKey,
+  loadDailyBest,
+  recordDailyAttempt,
+} from '../modes/dailySeed.ts';
+import {
+  GAUNTLET_STAGES,
+  computeGauntletStars,
+  getTotalGauntletStars,
+  loadGauntletProgress,
+  saveGauntletStageResult,
+  type StorageLike,
+} from '../modes/gauntlet.ts';
+import {
+  STREET_MUTATORS,
+  STREET_MUTATOR_ORDER,
+  rollMutatorDraftChoices,
+} from '../modes/mutators.ts';
 import { ParticlePool } from '../particles.ts';
 import { GameRenderer } from '../renderer.ts';
+import { computeSlingshotVelocity } from '../rules.ts';
 import { NeighborhoodSimulation } from '../simulation.ts';
-import type { WorldSnapshot } from '../types.ts';
+import type { MatchStats, WorldSnapshot } from '../types.ts';
+import {
+  computeAimFirstHit,
+  computeLastShotGhostTrajectory,
+} from './drawExtras.ts';
 import {
   computeCinematicCameraTarget,
   computeResponsiveFitZoom,
@@ -612,4 +637,283 @@ test('Phase 5: SoundEngine headless safety, volume clamping, mute toggle, new sy
   assert.ok(computeSpatialPan(400) < -0.5);
   assert.ok(computeSpatialPan(WORLD_WIDTH - 400) > 0.5);
   assert.equal(computeSpatialPan(WORLD_WIDTH / 2), 0);
+});
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, val) => {
+      map.set(key, val);
+    },
+  };
+}
+
+function makeStats(overrides: Partial<MatchStats> = {}): MatchStats {
+  return {
+    winner: 'left',
+    turnsPlayed: 8,
+    leftShots: 4,
+    rightShots: 4,
+    leftHits: 3,
+    rightHits: 2,
+    leftDestructionPct: 22,
+    rightDestructionPct: 68,
+    leftSurvivors: 3,
+    rightSurvivors: 0,
+    ...overrides,
+  };
+}
+
+test('Phase G5: Gauntlet stages, 3-star scoring, and storage persistence', () => {
+  assert.equal(GAUNTLET_STAGES.length, 6);
+  const ids = new Set(GAUNTLET_STAGES.map((s) => s.id));
+  assert.equal(ids.size, 6, 'All 6 Gauntlet stages must have unique IDs');
+  for (let i = 0; i < GAUNTLET_STAGES.length; i++) {
+    const s = GAUNTLET_STAGES[i];
+    assert.equal(s.stageNumber, i + 1);
+    assert.ok(HOUSE_MAP_ORDER.includes(s.leftMapId), `Valid leftMapId: ${s.leftMapId}`);
+    assert.ok(HOUSE_MAP_ORDER.includes(s.rightMapId), `Valid rightMapId: ${s.rightMapId}`);
+  }
+  assert.equal(GAUNTLET_STAGES[5].bossTag, 'BOSS FORTRESS');
+  assert.equal(GAUNTLET_STAGES[5].rules.teamSizeRight, 5);
+
+  // 3-star mastery rules
+  assert.equal(computeGauntletStars(makeStats({ winner: 'right' }), 'left'), 0);
+  assert.equal(computeGauntletStars(makeStats({ turnsPlayed: 14, leftSurvivors: 1 }), 'left'), 1);
+  assert.equal(computeGauntletStars(makeStats({ turnsPlayed: 9, leftSurvivors: 1 }), 'left'), 2);
+  assert.equal(computeGauntletStars(makeStats({ turnsPlayed: 14, leftSurvivors: 2 }), 'left'), 2);
+  assert.equal(computeGauntletStars(makeStats({ turnsPlayed: 10, leftSurvivors: 2 }), 'left'), 3);
+
+  // Storage persistence keeps best stars & fewest turns
+  const store = createMemoryStorage();
+  assert.deepEqual(loadGauntletProgress(store), {});
+  const r1 = saveGauntletStageResult(GAUNTLET_STAGES[0].id, makeStats({ turnsPlayed: 12, leftSurvivors: 1 }), 'left', store);
+  assert.equal(r1.starsEarned, 1);
+  assert.equal(r1.record.bestTurns, 12);
+
+  const r2 = saveGauntletStageResult(GAUNTLET_STAGES[0].id, makeStats({ turnsPlayed: 7, leftSurvivors: 3 }), 'left', store);
+  assert.equal(r2.starsEarned, 3);
+  assert.equal(r2.record.stars, 3);
+  assert.equal(r2.record.bestTurns, 7);
+
+  // Later loss never wipes existing best stars
+  const r3 = saveGauntletStageResult(GAUNTLET_STAGES[0].id, makeStats({ winner: 'right', turnsPlayed: 5 }), 'left', store);
+  assert.equal(r3.starsEarned, 0);
+  assert.equal(r3.record.stars, 3);
+  assert.equal(r3.record.bestTurns, 7);
+  assert.deepEqual(getTotalGauntletStars(loadGauntletProgress(store)), { earned: 3, max: 18 });
+});
+
+test('Phase G5: Daily Seed determinism, streak tracking, and Street Mutator draft', () => {
+  assert.equal(getDailyDateKey(new Date(2026, 4, 9)), '2026-05-09');
+  const specA = getDailyChallengeSpec('2026-05-09');
+  const specB = getDailyChallengeSpec('2026-05-09');
+  const specC = getDailyChallengeSpec('2026-05-10');
+  assert.deepEqual(specA, specB, 'Same dateKey must produce identical DailyChallengeSpec');
+  assert.equal(specA.worldSeed, 'DAY-2026-05-09');
+  assert.notEqual(specA.worldSeed, specC.worldSeed);
+  assert.notEqual(specA.leftMapId, specA.rightMapId);
+  assert.ok(STREET_MUTATOR_ORDER.includes(specA.mutator));
+
+  // Streak tracking across consecutive days
+  const store = createMemoryStorage();
+  assert.equal(loadDailyBest('2026-05-09', store).streak, 0);
+  const day1 = recordDailyAttempt(makeStats({ turnsPlayed: 9, leftShots: 4, leftHits: 3, leftSurvivors: 2 }), '2026-05-09', 'left', store);
+  assert.equal(day1.wins, 1);
+  assert.equal(day1.streak, 1);
+  assert.equal(day1.bestTurns, 9);
+  assert.equal(day1.bestAccuracy, 75);
+
+  const day2 = recordDailyAttempt(makeStats({ turnsPlayed: 7, leftShots: 5, leftHits: 5, leftSurvivors: 4 }), '2026-05-10', 'left', store);
+  assert.equal(day2.streak, 2);
+  assert.equal(day2.bestTurns, 7);
+  assert.equal(day2.bestAccuracy, 100);
+
+  // Gap of 2 days resets streak to 1 on next win
+  const day4 = recordDailyAttempt(makeStats({ turnsPlayed: 8 }), '2026-05-12', 'left', store);
+  assert.equal(day4.streak, 1);
+
+  // Street Mutators catalog & deterministic draft exclusion
+  assert.equal(STREET_MUTATOR_ORDER.length, 7);
+  for (const id of STREET_MUTATOR_ORDER) {
+    assert.equal(STREET_MUTATORS[id].id, id);
+    assert.ok(STREET_MUTATORS[id].name.length > 0);
+  }
+  const draft1 = rollMutatorDraftChoices('series-r2', ['moon_gravity', 'gale_winds'], 3);
+  const draft2 = rollMutatorDraftChoices('series-r2', ['moon_gravity', 'gale_winds'], 3);
+  assert.deepEqual(draft1, draft2);
+  assert.equal(draft1.length, 3);
+  assert.equal(new Set(draft1).size, 3);
+  assert.ok(!draft1.includes('moon_gravity'));
+  assert.ok(!draft1.includes('gale_winds'));
+});
+
+test('Phase G4: SpeechBubbleSlot pooling, 12 new gameplay FX & audio synths, ghost-arc launch wind, and first-hit sightline', () => {
+  // 1. SpeechBubbleSlot pooling (max 3, same-neighbor update, oldest eviction, update expiry)
+  const pool = new ParticlePool();
+  assert.equal(pool.speechBubbles.length, 3);
+  pool.emitFromEvent({ type: 'speech_bark', x: 900, y: 1200, neighborId: 'left_0', team: 'left', text: 'MOO-VE IT!' });
+  pool.emitFromEvent({ type: 'speech_bark', x: 950, y: 1200, neighborId: 'left_0', team: 'left', text: 'EAT COW!' });
+  assert.equal(pool.speechBubbles.filter((b) => b.active).length, 1, 'Same neighborId must update bubble in-place');
+  assert.equal(pool.speechBubbles.find((b) => b.active)?.text, 'EAT COW!');
+  assert.equal(pool.callouts.filter((c) => c.active).length, 0, 'speech_bark must NOT spawn duplicate floating callout');
+
+  pool.update(0.4);
+  pool.emitFromEvent({ type: 'speech_bark', x: 1000, y: 1200, neighborId: 'left_1', text: 'BARK 2' });
+  pool.emitFromEvent({ type: 'speech_bark', x: 1050, y: 1200, neighborId: 'left_2', text: 'BARK 3' });
+  pool.emitFromEvent({ type: 'speech_bark', x: 1100, y: 1200, neighborId: 'right_0', text: 'BARK 4' });
+  const activeTexts = pool.speechBubbles.filter((b) => b.active).map((b) => b.text);
+  assert.equal(activeTexts.length, 3, 'Speech bubble pool must stay capped at 3');
+  assert.ok(!activeTexts.includes('EAT COW!'), 'Oldest bubble must be evicted on 4th distinct speaker');
+  assert.ok(activeTexts.includes('BARK 4'));
+  pool.update(2.0);
+  assert.equal(pool.speechBubbles.filter((b) => b.active).length, 0, 'Bubbles must expire after maxLife');
+
+  // 2. All 12 new SimEventTypes in ParticlePool & SoundEngine
+  pool.clear();
+  const audio = new SoundEngine();
+  const wave1Events = [
+    'fire_ignite',
+    'fire_spread',
+    'steel_conduct',
+    'volcano_erupt',
+    'neighbor_glass_crash',
+    'room_hop',
+    'neighbor_brace',
+    'hype_ready',
+    'last_stand',
+    'trick_shot',
+    'speech_bark',
+    'supply_drop',
+  ] as const;
+
+  for (const type of wave1Events) {
+    const evt = {
+      type,
+      x: 2200,
+      y: 1000,
+      fromX: 2050,
+      fromY: 980,
+      vx: 14,
+      vy: -2,
+      intensity: 1.2,
+      team: 'left' as const,
+      neighborId: 'left_0',
+      text: type === 'speech_bark' ? 'BOOM!' : type.toUpperCase(),
+    };
+    pool.emitFromEvent(evt);
+    audio.playEvent(evt);
+  }
+  assert.ok(pool.particles.some((p) => p.active));
+  assert.ok(pool.bolts.some((b) => b.active), 'steel_conduct must emit an electric arc bolt');
+  assert.ok(pool.callouts.some((c) => c.active && c.priority === 2 && c.scale >= 1.3), 'High-tier events must emit priority 2 callouts');
+  audio.dispose();
+
+  // 3. Launch-wind-faithful LastShotGhostTrajectory
+  const prevShot = {
+    origin: { x: LEFT_HOUSE_X + 120, y: GROUND_Y - 160 },
+    pull: { x: -160, y: 110 },
+    weapon: 'cow' as const,
+    wind: 7.5,
+  };
+  const ghostWithSavedWind = computeLastShotGhostTrajectory(prevShot, -8.0, 1);
+  const ghostWithoutSavedWind = computeLastShotGhostTrajectory(
+    { origin: prevShot.origin, pull: prevShot.pull, weapon: prevShot.weapon },
+    -8.0,
+    1
+  );
+  assert.equal(ghostWithSavedWind.valid, true);
+  assert.equal(ghostWithSavedWind.launchWind, 7.5);
+  assert.ok(ghostWithSavedWind.powerPct > 80);
+  assert.ok(
+    ghostWithSavedWind.points[35].x > ghostWithoutSavedWind.points[35].x + 25,
+    'Saved positive launch wind must keep ghost arc east of negative current turn wind'
+  );
+
+  // 4. First-hit collision-aware sightline helper (steel, shield, portal, explosive prop)
+  const origin = { x: LEFT_HOUSE_X + 140, y: GROUND_Y - 180 };
+  const pull = { x: -190, y: 35 };
+  const { velocity } = computeSlingshotVelocity(pull, 'sniper');
+
+  const steelHit = computeAimFirstHit(origin, velocity, 0, 'sniper', 1, 'left', {
+    blocks: [
+      {
+        id: 'steel_wall',
+        team: 'right',
+        material: 'steel',
+        x: origin.x + 320,
+        y: origin.y - 45,
+        w: 40,
+        h: 180,
+        angle: 0,
+        hp: 900,
+        maxHp: 900,
+      },
+    ],
+    neighbors: [],
+  });
+  assert.equal(steelHit.hit?.kind, 'steel');
+  assert.ok(steelHit.truncatedPoints.length < steelHit.points.length, 'Sightline must stop at steel wall');
+
+  const shieldHit = computeAimFirstHit(origin, velocity, 0, 'sniper', 1, 'left', {
+    blocks: [],
+    neighbors: [],
+    trampolineShields: [
+      {
+        id: 'sh_right',
+        team: 'right',
+        x: origin.x + 360,
+        y: origin.y - 50,
+        baseY: origin.y - 50,
+        amplitude: 160,
+        width: 24,
+        height: 156,
+        turnsLeft: 2,
+        phase: 0,
+        flashTimer: 0,
+      },
+    ],
+  });
+  assert.equal(shieldHit.hit?.kind, 'shield');
+
+  const portalHit = computeAimFirstHit(origin, velocity, 0, 'sniper', 1, 'left', {
+    blocks: [],
+    neighbors: [],
+    arenaGadgets: [
+      { id: 'p_a', kind: 'portal', x: origin.x + 340, y: origin.y - 52, radius: 42, pairId: 'p_b', color: '#f97316' },
+      { id: 'p_b', kind: 'portal', x: 2600, y: 800, radius: 42, pairId: 'p_a', color: '#06b6d4' },
+    ],
+  });
+  assert.equal(portalHit.hit?.kind, 'portal');
+  assert.ok((portalHit.hit?.portalExitPoints?.length ?? 0) >= 10, 'Portal hit must compute predicted exit points');
+
+  const tntHit = computeAimFirstHit(origin, velocity, 0, 'sniper', 1, 'left', {
+    blocks: [
+      {
+        id: 'tnt_1',
+        team: 'right',
+        material: 'prop',
+        propKind: 'tnt',
+        x: origin.x + 340,
+        y: origin.y - 50,
+        w: 36,
+        h: 44,
+        angle: 0,
+        hp: 30,
+        maxHp: 30,
+      },
+    ],
+    neighbors: [],
+  });
+  assert.equal(tntHit.hit?.kind, 'explosive_prop');
+  assert.equal(tntHit.nearbyExplosiveProps.length, 1);
+
+  // 5. GameRenderer hover API for pick-mode canvas selection
+  const renderer = new GameRenderer();
+  assert.equal(renderer.getHoveredNeighbor(), null);
+  renderer.setHoveredNeighbor('left_2');
+  assert.equal(renderer.getHoveredNeighbor(), 'left_2');
+  renderer.resetCameraImmediate(makeMockSnapshot());
+  assert.equal(renderer.getHoveredNeighbor(), null);
 });

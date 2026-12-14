@@ -179,6 +179,101 @@ export type PowerUpKind =
   | 'double_overcharge'
   | 'gust_shifter';
 
+export type SquadArchetypePreset =
+  | 'balanced'
+  | 'classic_core'
+  | 'trickshot'
+  | 'demolition'
+  | 'random_draft';
+
+export type NeighborPassiveId = 'hard_hat' | 'glass_cannon' | 'shield_tech' | 'medic_chef';
+
+export type AiPersonalityId = 'demolitionist' | 'trickshot' | 'pyromaniac' | 'sharpshooter';
+
+export type StreetMutatorId =
+  | 'moon_gravity'
+  | 'glass_facades'
+  | 'pinball_sky'
+  | 'gale_winds'
+  | 'double_crates'
+  | 'explosive_rooms'
+  | 'fast_sudden_death';
+
+export interface TurnImpactRecap {
+  team: TeamId;
+  turnNumber: number;
+  damageDealt: number;
+  blocksBroken: number;
+  propsTriggered: number;
+  kos: number;
+  housePctLost: number;
+  headline?: string;
+  isMiss: boolean;
+}
+
+export interface LiveComboState {
+  blocks: number;
+  props: number;
+  damage: number;
+  kos: number;
+}
+
+export interface LastShotMemory {
+  origin: Vec2;
+  pull: Vec2;
+  weapon: WeaponId;
+  wind?: number;
+}
+
+export interface GauntletStageSpec {
+  id: string;
+  stageNumber: number;
+  title: string;
+  subtitle: string;
+  badge: string;
+  leftMapId: TemplateMapId;
+  rightMapId: TemplateMapId;
+  worldSeed: string;
+  landscapeFeature?: LandscapeFeatureId;
+  aiPersonality: AiPersonalityId;
+  rules: MatchRulesConfig;
+  bossTag?: string;
+}
+
+export interface GauntletStageRecord {
+  completed: boolean;
+  stars: number;
+  bestTurns?: number;
+}
+
+export interface DailyBestRecord {
+  dateKey: string;
+  wins: number;
+  bestTurns: number | null;
+  bestAccuracy: number;
+  bestSurvivors: number;
+  streak: number;
+}
+
+export interface StreetMutatorSpec {
+  id: StreetMutatorId;
+  name: string;
+  tagline: string;
+  badgeColor: string;
+  icon: string;
+}
+
+export interface MatchSeriesState {
+  active: boolean;
+  bestOf: 3;
+  round: number;
+  leftWins: number;
+  rightWins: number;
+  activeMutators: StreetMutatorId[];
+  pendingDraftTeam: TeamId | null;
+  draftChoices: StreetMutatorId[];
+}
+
 export interface MatchRulesConfig {
   teamSizeLeft: number; // 1..6
   teamSizeRight: number; // 1..6
@@ -190,6 +285,10 @@ export interface MatchRulesConfig {
   aiDifficulty: AiDifficulty;
   bonusWeapons: boolean;
   magnetBombEnabled: boolean;
+  squadPreset?: SquadArchetypePreset;
+  seriesBestOf?: 1 | 3;
+  mutators?: StreetMutatorId[];
+  aiPersonality?: AiPersonalityId;
 }
 
 export interface TrampolineShieldState {
@@ -378,6 +477,11 @@ export interface BlockState {
   boulderActive?: boolean;
   isNeutral?: boolean;
   hitFlash?: number;
+  burning?: boolean;
+  electrified?: boolean;
+  loadBearing?: boolean;
+  criticalWeak?: boolean;
+  overhangCreaking?: boolean;
 }
 
 export interface DebrisState {
@@ -415,6 +519,10 @@ export interface NeighborState {
   hitFlash: number; // 0..1
   squash?: number; // -0.3..+0.3 dynamic landing/shockwave squash-and-stretch
   shieldHp?: number; // > 0 energy forcefield bubble absorbing next hit
+  cooldownTurns?: number;
+  passiveId?: NeighborPassiveId;
+  bracedTurns?: number;
+  lastStandActive?: boolean;
 }
 
 export interface ProjectileState {
@@ -583,7 +691,19 @@ export type SimEventType =
   | 'damage_text'
   | 'ko'
   | 'turn_change'
-  | 'victory';
+  | 'victory'
+  | 'fire_ignite'
+  | 'fire_spread'
+  | 'steel_conduct'
+  | 'volcano_erupt'
+  | 'neighbor_glass_crash'
+  | 'room_hop'
+  | 'neighbor_brace'
+  | 'hype_ready'
+  | 'last_stand'
+  | 'trick_shot'
+  | 'speech_bark'
+  | 'supply_drop';
 
 export interface SimEvent {
   type: SimEventType;
@@ -591,11 +711,15 @@ export interface SimEvent {
   y: number;
   targetX?: number;
   targetY?: number;
+  fromX?: number;
+  fromY?: number;
   vx?: number;
   vy?: number;
   radius?: number;
   intensity?: number;
   team?: TeamId;
+  neighborId?: string;
+  count?: number;
   text?: string;
   color?: string;
   weapon?: WeaponId;
@@ -633,6 +757,10 @@ export interface HudSnapshot {
     alive: boolean;
     signatureWeapon: WeaponId;
     shieldHp?: number;
+    cooldownTurns?: number;
+    passiveId?: NeighborPassiveId;
+    bracedTurns?: number;
+    lastStandActive?: boolean;
   }>;
   rightNeighbors: Array<{
     id: string;
@@ -642,6 +770,10 @@ export interface HudSnapshot {
     alive: boolean;
     signatureWeapon: WeaponId;
     shieldHp?: number;
+    cooldownTurns?: number;
+    passiveId?: NeighborPassiveId;
+    bracedTurns?: number;
+    lastStandActive?: boolean;
   }>;
   leftIntegrityPct: number;
   rightIntegrityPct: number;
@@ -665,6 +797,12 @@ export interface HudSnapshot {
   neutralStructureId?: NeutralStructureId | null;
   activeAnomaly?: ActiveAnomalyState | null;
   pendingSuperWeapon?: Record<TeamId, WeaponId | null>;
+  tacticalTokens?: Record<TeamId, number>;
+  hypeMeter?: Record<TeamId, number>;
+  pendingStormX?: number | null;
+  aiPersonality?: AiPersonalityId | null;
+  turnRecap?: TurnImpactRecap | null;
+  liveCombo?: LiveComboState | null;
   bannerText: string | null;
   stats: MatchStats | null;
 }
@@ -682,7 +820,7 @@ export interface WorldSnapshot {
   skySurprises?: SkySurpriseState[];
   trampolineShields?: TrampolineShieldState[];
   structureVersion?: number;
-  lastShotPull?: Partial<Record<TeamId, { origin: Vec2; pull: Vec2; weapon: WeaponId } | null>>;
+  lastShotPull?: Partial<Record<TeamId, LastShotMemory | null>>;
   aim: AimPreview | null;
   hud: HudSnapshot;
 }
@@ -737,7 +875,9 @@ export type ClientToServerMessage =
   | { type: 'select_neighbor'; neighborId: string }
   | { type: 'aim_update'; aim: AimPreview | null }
   | { type: 'fire_shot'; pull: Vec2; weapon: WeaponId }
-  | { type: 'trigger_ability'; targetWorld?: Vec2 };
+  | { type: 'trigger_ability'; targetWorld?: Vec2 }
+  | { type: 'room_hop'; spotIndex?: number }
+  | { type: 'brace' };
 
 export type ServerToClientMessage =
   | { type: 'welcome'; playerId: string }

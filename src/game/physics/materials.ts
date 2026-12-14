@@ -72,11 +72,11 @@ export const MATERIAL_PROPS: Record<BlockMaterial, MaterialSpec> = {
     stroke: '#421a15',
   },
   steel: {
-    hp: 960,
+    hp: 900,
     density: 0.0072,
     friction: 0.88,
     restitution: 0.34,
-    damageResist: 3.85,
+    damageResist: 3.1,
     blastOcclusion: 0.42,
     blastForceScale: 0.09,
     isStructural: true,

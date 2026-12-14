@@ -20,6 +20,8 @@ import {
   pickNextRoundRobinNeighbor,
 } from './turnState.ts';
 import { NeighborhoodSimulation } from '../simulation.ts';
+import { evaluateCantileverOverhang, classifyLoadBearingBlocks } from './structural.ts';
+import { FIRE_TURN_DAMAGE } from './elements.ts';
 
 test('Phase 1: reinforced steel has distinct high HP, blast shielding, and ricochet rules', () => {
   assert.ok(MATERIAL_PROPS.steel.hp >= 900);
@@ -237,4 +239,114 @@ test('Phase 1: symmetric CCD on neutral structures, destroy() safety, and double
 
   assert.equal(checkSniperHitsNeutral('left'), true, 'Left Sniper CCD must hit neutral center structure');
   assert.equal(checkSniperHitsNeutral('right'), true, 'Right Sniper CCD must hit neutral center structure');
+});
+
+test('Phase 1 (Wave 2A): Hybrid Fire burn/extinguish, Conductive Steel Grid, Chandelier hook drop & Cantilever overhang', () => {
+  // 1. Cantilever overhang creak & snap thresholds + Load-Bearing classification
+  let ticks = 0;
+  let sawCreak = false;
+  let sawSnap = false;
+  for (let i = 0; i < 60; i++) {
+    const res = evaluateCantileverOverhang(
+      {
+        w: 220,
+        h: 22,
+        angle: 0.18,
+        fractureDepth: 0,
+        material: 'wood',
+        activeBelowJoints: 1,
+        overhangTicks: ticks,
+      },
+      1 / 120
+    );
+    ticks = res.nextTicks;
+    if (res.emitCreak) sawCreak = true;
+    if (res.shouldSnap) {
+      sawSnap = true;
+      break;
+    }
+  }
+  assert.equal(sawCreak, true, 'Overhanging slab must emit creak at 0.18s');
+  assert.equal(sawSnap, true, 'Overhanging slab must snap at 0.36s');
+
+  const lbMap = classifyLoadBearingBlocks([
+    { id: 'col', team: 'left', x: 100, y: 200, w: 24, h: 120, material: 'brick', hp: 80, maxHp: 220 },
+    { id: 'slab', team: 'left', x: 100, y: 129, w: 200, h: 22, material: 'wood', hp: 120, maxHp: 120 },
+  ]);
+  assert.equal(lbMap.get('col')?.loadBearing, true);
+  assert.equal(lbMap.get('col')?.criticalWeak, true);
+
+  // 2. Live Chandelier stays steady at idle, then drops & shatters when ceiling breaks!
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['mansion_courtyard'],
+    worldSeed: 'ELEM-TEST-1',
+    powerUpsMode: 'off',
+  });
+  for (let i = 0; i < 120; i++) sim.stepFixed();
+  const ch0 = sim.getSnapshot().blocks.find((b) => b.team === 'right' && b.propKind === 'chandelier');
+  assert.ok(ch0, 'mansion_courtyard must have a ceiling-hung chandelier');
+
+  // Verify loadBearing tags are populated in WorldSnapshot
+  assert.ok(
+    sim.getSnapshot().blocks.some((b) => b.loadBearing === true),
+    'WorldSnapshot must expose loadBearing block classification'
+  );
+
+  // 3. Hybrid Fire: ignite a wood block, verify turn burn tick deals FIRE_TURN_DAMAGE, and duct_tape_repair extinguishes fires!
+  const simAny = sim as unknown as {
+    blocks: Map<string, { id: string; team: string; material: string; propKind?: string; hp: number; burning?: boolean }>;
+    igniteBlock: (blk: unknown) => void;
+    advanceTurn: () => void;
+    releaseChandelierHook: (id: string) => void;
+    triggerSteelElectricGrid: (origin: { x: number; y: number }, r: number) => void;
+  };
+  const rightWood = Array.from(simAny.blocks.values()).find(
+    (b) => b.team === 'right' && b.material === 'wood' && b.propKind === undefined
+  )!;
+  assert.ok(rightWood);
+  const hpBeforeFire = rightWood.hp;
+  sim.drainEvents();
+  simAny.igniteBlock(rightWood);
+  assert.equal(sim.getSnapshot().blocks.find((b) => b.id === rightWood.id)?.burning, true);
+  simAny.advanceTurn();
+  assert.ok(
+    rightWood.hp <= hpBeforeFire - FIRE_TURN_DAMAGE,
+    `Burning block must lose >= ${FIRE_TURN_DAMAGE} HP on turn burn tick`
+  );
+  sim.triggerPowerUp('right', 'duct_tape_repair');
+  assert.equal(
+    sim.getSnapshot().blocks.find((b) => b.id === rightWood.id)?.burning,
+    undefined,
+    'Duct-Tape Repair must extinguish active fires on repaired house'
+  );
+
+  // Release chandelier hook -> drops under gravity!
+  simAny.releaseChandelierHook(ch0.id);
+  for (let i = 0; i < 40; i++) sim.stepFixed();
+  const chAfter = sim.getSnapshot().blocks.find((b) => b.id === ch0.id);
+  assert.ok(!chAfter || chAfter.y > ch0.y + 8, 'Released chandelier must plummet downward under gravity');
+  sim.destroy();
+
+  // 4. Conductive Steel Grid on steel fortress (bunker_attic has steel girders!)
+  const steelSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['bunker_attic'],
+    worldSeed: 'STEEL-GRID-1',
+    powerUpsMode: 'off',
+  });
+  const steelBlk = steelSim.getSnapshot().blocks.find((b) => b.team === 'right' && b.material === 'steel');
+  assert.ok(steelBlk, 'bunker_attic must contain steel girders');
+  steelSim.drainEvents();
+  (steelSim as unknown as { triggerSteelElectricGrid: (o: { x: number; y: number }, r: number) => void })
+    .triggerSteelElectricGrid({ x: steelBlk.x, y: steelBlk.y }, 110);
+  const gridEvts = steelSim.drainEvents();
+  assert.ok(gridEvts.some((e) => e.type === 'steel_conduct'), 'Conductive Steel Grid must emit steel_conduct arc events');
+  assert.ok(
+    steelSim.getSnapshot().blocks.some((b) => b.electrified === true),
+    'Shocked steel girders must set electrified=true in WorldSnapshot'
+  );
+  steelSim.destroy();
 });

@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { WEAPONS } from '../constants.ts';
 import { NeighborhoodSimulation } from '../simulation.ts';
 import {
+  BABZOOKA_AFTERBURNER_SPEED,
   computeBoomerangWhipVelocity,
   computeFireworkSteerHeading,
   computeFuseTickInterval,
   computeSkyDropAltitude,
+  weaponHasMidFlightAbility,
 } from './behaviors.ts';
 
 test('Phase 2: Boom-Cow has 4.0s pulsing countdown fuse and emits accelerating fuse_tick events', () => {
@@ -254,4 +256,84 @@ test('Phase 2: Sniper piercedBlockIds prevents double-hitting the same wall and 
   );
   shotSim.destroy();
   sim.destroy();
+});
+
+test('Phase 2 (Wave 2A): all 13 weapons have active mid-flight specials (Cow Belly-Slam, Babzooka Afterburner, Sniper Micro-Flak Pop)', () => {
+  const all13 = [
+    'cow',
+    'sniper',
+    'bird',
+    'cannon',
+    'boulder',
+    'babzooka',
+    'firework',
+    'mole',
+    'boomerang',
+    'magnet',
+    'banana',
+    'holy',
+    'donkey',
+  ] as const;
+  for (const w of all13) {
+    assert.equal(weaponHasMidFlightAbility(w, false), true, `${w} must have an active mid-flight ability`);
+    assert.equal(weaponHasMidFlightAbility(w, true), false, `mini ${w} must not expose click ability`);
+  }
+
+  // 1. Boom-Cow Belly-Slam Stomp plunges straight down & arms detonation!
+  const cowSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['treehouse'],
+    worldSeed: 'W2A-COW',
+    powerUpsMode: 'off',
+  });
+  for (let i = 0; i < 60; i++) cowSim.stepFixed();
+  assert.equal(cowSim.fireShot('left', { x: -135, y: 115 }, 'cow'), true);
+  for (let i = 0; i < 40; i++) cowSim.stepFixed();
+  cowSim.drainEvents();
+  assert.equal(cowSim.triggerActiveAbility('left'), true, 'Cow Belly-Slam Stomp must trigger');
+  const slammedCow = cowSim.getSnapshot().projectiles[0];
+  assert.ok(slammedCow && slammedCow.vy >= 19 && slammedCow.armedToExplode, 'Belly-Slam must plunge downward and arm impact boom');
+  cowSim.destroy();
+
+  // 2. Babzooka Armor-Buster Afterburner locks blazing straight speed
+  const bazSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['bunker_attic'],
+    worldSeed: 'W2A-BAZ',
+    powerUpsMode: 'off',
+  });
+  for (let i = 0; i < 60; i++) bazSim.stepFixed();
+  assert.equal(bazSim.fireShot('left', { x: -155, y: 65 }, 'babzooka'), true);
+  for (let i = 0; i < 25; i++) bazSim.stepFixed();
+  bazSim.drainEvents();
+  assert.equal(bazSim.triggerActiveAbility('left'), true, 'Babzooka Afterburner must trigger');
+  const boostedBaz = bazSim.getSnapshot().projectiles[0];
+  assert.ok(
+    boostedBaz && Math.hypot(boostedBaz.vx, boostedBaz.vy) >= BABZOOKA_AFTERBURNER_SPEED - 1,
+    'Afterburner must accelerate Babzooka to high straight-line speed'
+  );
+  bazSim.destroy();
+
+  // 3. Sniper Micro-Flak Pop detonates cleanly mid-air with FLAK POP!
+  const snpSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['treehouse'],
+    worldSeed: 'W2A-SNP',
+    powerUpsMode: 'off',
+  });
+  for (let i = 0; i < 60; i++) snpSim.stepFixed();
+  assert.equal(snpSim.fireShot('left', { x: -160, y: 40 }, 'sniper'), true);
+  for (let i = 0; i < 15; i++) snpSim.stepFixed();
+  snpSim.drainEvents();
+  assert.equal(snpSim.triggerActiveAbility('left'), true, 'Sniper Micro-Flak Pop must trigger');
+  const flakEvts = snpSim.drainEvents();
+  assert.ok(
+    flakEvts.some((e) => e.type === 'explosion' && e.weapon === 'sniper' && e.text === 'FLAK POP!'),
+    'Micro-Flak Pop must emit FLAK POP! explosion'
+  );
+  assert.equal(snpSim.getSnapshot().projectiles.length, 0, 'Micro-Flak Pop consumes the sniper round');
+  snpSim.destroy();
 });

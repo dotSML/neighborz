@@ -281,10 +281,9 @@ test('Catacow triggers mini-explosions on bounce 1 (MOO-POP!) and bounce 2 (MOO-
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
 
-  // Medium-low lob across the open street so the cow bounces 3 times cleanly (and has no mid-air click ability)
+  // Medium-low lob across the open street so the cow bounces 3 times cleanly (optional mid-air Belly-Slam Stomp is available)
   assert.equal(sim.fireShot('left', { x: -108, y: 58 }, 'cow'), true);
-  assert.equal(sim.getSnapshot(1).hud.canTriggerAbility, false, 'Catacow must not have a mid-air click ability');
-  assert.equal(sim.triggerActiveAbility('left'), false, 'Clicking mid-air with Catacow must do nothing');
+  assert.equal(sim.getSnapshot(1).hud.canTriggerAbility, true, 'Catacow should expose optional Belly-Slam Stomp mid-air');
 
   const cowBlastLabels: string[] = [];
   for (let i = 0; i < 620; i++) {
@@ -709,11 +708,10 @@ test('Toddler Sniper flies along a near-flat laser line and pierces wooden house
   for (let i = 0; i < 120; i++) sim.stepFixed();
   sim.drainEvents();
 
-  // Aim a crisp near-horizontal sniper shot straight across into Oak House's wooden walls
+  // Aim a crisp near-horizontal sniper shot straight across into Oak House's wooden walls (optional Micro-Flak Pop available)
   assert.equal(sim.fireShot('left', { x: -175, y: 16 }, 'sniper'), true);
-  assert.equal(sim.getSnapshot(1).hud.canTriggerAbility, false, 'Toddler Sniper is pure-aim and has no click ability');
+  assert.equal(sim.getSnapshot(1).hud.canTriggerAbility, true, 'Toddler Sniper should expose optional Micro-Flak Pop mid-air');
   for (let i = 0; i < 20; i++) sim.stepFixed();
-  assert.equal(sim.triggerActiveAbility('left'), false, 'Clicking mid-air with Toddler Sniper must do nothing');
 
   let sawSniperPierce = false;
   let sawOakDamage = false;
@@ -759,13 +757,13 @@ test('Stone Boulder and Babzooka fire, trigger mid-air specials, and smash rival
   }
   assert.equal(sawBoulderCrush, true, 'Boulder should crush blocks on impact');
 
-  // 2. Babzooka (pure-aim low-drop rocket, no click ability)
+  // 2. Babzooka (low-drop rocket with mid-flight Armor-Buster Afterburner)
   const nextTeam = sim.getSnapshot(1).hud.activeTeam;
   const pullDir = nextTeam === 'left' ? -1 : 1;
   assert.equal(sim.fireShot(nextTeam, { x: pullDir * 168, y: 48 }, 'babzooka'), true);
-  assert.equal(sim.getSnapshot(1).hud.canTriggerAbility, false, 'Babzooka has no mid-air click ability');
+  assert.equal(sim.getSnapshot(1).hud.canTriggerAbility, true, 'Babzooka should expose Armor-Buster Afterburner mid-air');
   for (let i = 0; i < 24; i++) sim.stepFixed();
-  assert.equal(sim.triggerActiveAbility(nextTeam), false, 'Clicking mid-air with Babzooka must do nothing');
+  assert.equal(sim.triggerActiveAbility(nextTeam), true, 'Triggering Babzooka Afterburner mid-air should engage rocket boost');
   let sawBabzookaBoom = false;
   for (let i = 0; i < 360; i++) {
     sim.stepFixed();
@@ -1271,6 +1269,8 @@ test('each neighbor is strictly locked to their own signature weapon with no wea
     aiTeams: { left: false, right: true },
     leftMapOverride: 'mansion',
     rightMapOverride: 'mansion',
+    worldSeed: 'LOCK-TEST-1',
+    powerUpsMode: 'off',
   });
 
   // Turn 1: Left team starts with Granny Hazel (signatureWeapon: 'cow')

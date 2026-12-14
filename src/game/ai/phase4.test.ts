@@ -2,7 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CLASSIC_PARTY_MAP_IDS, CLASSIC_PARTY_MAPS } from '../maps/classicBlueprints.ts';
 import { NeighborhoodSimulation } from '../simulation.ts';
-import { planSmartAiShot, shouldAiTriggerMidFlightAbility, solveBallisticPull } from './aiSolver.ts';
+import {
+  AI_PERSONALITY_ORDER,
+  pickBestAiNeighbor,
+  planSmartAiShot,
+  shouldAiTriggerMidFlightAbility,
+  solveBallisticPull,
+} from './aiSolver.ts';
+import { getNeighborBlueprints } from '../houseBlueprints.ts';
+import { computePartyAwards } from '../awards.ts';
 import { predictTrajectory, computeSlingshotVelocity } from '../rules.ts';
 
 test('Phase 4: all 4 Classic Party house blueprints have 0 overlaps and settle 100% stably', () => {
@@ -232,4 +240,176 @@ test('Phase 4: Smart Ballistic AI drag-accurate solver hits target closely and u
     'Firework AI must wait until past center-valley terrain before locking steer heading'
   );
   sim.destroy();
+});
+
+test('Phase 4 (Wave 2A): balanced 4v4 weapon rotation, pick-mode 1-turn reload cooldown, Room-Hop/Brace, Hype 100%, Last Stand & AI Personalities', () => {
+  // 1. 4v4 Quick Match balanced roster rotates all 10 base weapons across seeds!
+  const seenWeapons = new Set<string>();
+  for (let s = 0; s < 30; s++) {
+    let seed = 100 + s * 37;
+    const rng = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0xffffffff;
+    };
+    const squad = getNeighborBlueprints('left', 'suburban_classic', null, {
+      teamSize: 4,
+      bonusWeapons: true,
+      magnetBombEnabled: true,
+      squadPreset: 'balanced',
+      seedRng: rng,
+    });
+    assert.equal(squad.length, 4);
+    for (const m of squad) seenWeapons.add(m.signatureWeapon);
+  }
+  assert.ok(
+    seenWeapons.size >= 9,
+    `Balanced 4v4 preset should rotate all 10 base weapons across seeds, saw ${seenWeapons.size}: ${Array.from(seenWeapons).join(', ')}`
+  );
+
+  // 2. Pick-mode 1-turn reload cooldown + Room-Hop + Brace + lastShotPull.wind + Hype 100% + Last Stand!
+  const sim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['suburban_classic'],
+    teamSizeLeft: 4,
+    teamSizeRight: 4,
+    turnOrder: 'pick',
+    bonusWeapons: true,
+    magnetBombEnabled: true,
+    squadPreset: 'balanced',
+    aiPersonality: 'demolitionist',
+    powerUpsMode: 'standard',
+    windMode: 'gentle',
+    worldSeed: 'W2A-TACTICS-1',
+  });
+  for (let i = 0; i < 60; i++) sim.stepFixed();
+  const s0 = sim.getSnapshot();
+  assert.equal(s0.hud.tacticalTokens?.left, 2);
+  assert.equal(s0.hud.aiPersonality, 'demolitionist');
+  assert.ok(s0.hud.leftNeighbors.every((n) => n.passiveId !== undefined), 'All neighbors must expose passiveId');
+
+  // Perform Room-Hop & Brace using the 2 tactical tokens!
+  const activeBefore = s0.neighbors.find((n) => n.id === s0.hud.activeNeighborId)!;
+  sim.drainEvents();
+  assert.equal(sim.performRoomHop('left'), true, 'Room-Hop must succeed on intact house');
+  const sAfterHop = sim.getSnapshot();
+  const activeAfterHop = sAfterHop.neighbors.find((n) => n.id === activeBefore.id)!;
+  assert.ok(
+    Math.hypot(activeAfterHop.x - activeBefore.x, activeAfterHop.y - activeBefore.y) >= 32,
+    'Room-Hop must relocate active neighbor to another room'
+  );
+  assert.equal(sAfterHop.hud.tacticalTokens?.left, 1);
+
+  assert.equal(sim.performBrace('left'), true, 'Brace must grant +25 Shield and bracedTurns=2');
+  const sAfterBrace = sim.getSnapshot();
+  const activeAfterBrace = sAfterBrace.neighbors.find((n) => n.id === activeBefore.id)!;
+  assert.ok((activeAfterBrace.shieldHp ?? 0) >= 25);
+  assert.equal(activeAfterBrace.bracedTurns, 2);
+  assert.equal(sAfterBrace.hud.tacticalTokens?.left, 0);
+  assert.equal(sim.performBrace('left'), false, 'Brace must fail when tactical tokens are exhausted');
+
+  // Fire shot -> verify lastShotPull includes launch wind & shooter enters 1-turn reload cooldown!
+  const windAtShot = sAfterBrace.hud.wind;
+  const firstShooterId = sAfterBrace.hud.activeNeighborId;
+  assert.equal(sim.fireShot('left', { x: -135, y: 95 }), true);
+  assert.equal(sim.getSnapshot().lastShotPull?.left?.wind, windAtShot, 'lastShotPull must store exact launch wind');
+  assert.equal(
+    sim.getSnapshot().hud.leftNeighbors.find((n) => n.id === firstShooterId)?.cooldownTurns,
+    1,
+    'Shooter must enter 1-turn Reload cooldown in pick mode'
+  );
+
+  // Advance to Left's next turn -> firstShooterId is on cooldown, cannot be picked!
+  const simAny = sim as unknown as {
+    advanceTurn: () => void;
+    addHype: (team: 'left' | 'right', amt: number) => void;
+    damageNeighbor: (id: string, dmg: number) => void;
+  };
+  simAny.advanceTurn(); // right's turn
+  simAny.advanceTurn(); // left's turn again
+  const sLeftAgain = sim.getSnapshot();
+  assert.equal(sLeftAgain.hud.activeTeam, 'left');
+  assert.notEqual(sLeftAgain.hud.activeNeighborId, firstShooterId, 'Auto-selected neighbor must skip reloading shooter');
+  assert.equal(sim.selectActiveNeighbor('left', firstShooterId), false, 'Clicking reloading shooter must be rejected');
+
+  // Hype 100% unlocks a W.M.D. and switching pick-mode shooter preserves armed W.M.D.!
+  sim.drainEvents();
+  simAny.addHype('left', 100);
+  const hypeEvts = sim.drainEvents();
+  assert.ok(hypeEvts.some((e) => e.type === 'hype_ready'), 'Reaching 100 Hype must emit hype_ready');
+  const unlockedWmd = sim.getSnapshot().hud.pendingSuperWeapon?.left;
+  assert.ok(unlockedWmd, 'Hype 100% must enqueue a W.M.D. super-weapon');
+  assert.equal(sim.selectWeapon('left', unlockedWmd!), true);
+  const otherReady = sim
+    .getSnapshot()
+    .hud.leftNeighbors.find((n) => n.alive && n.id !== sim.getSnapshot().hud.activeNeighborId && !n.cooldownTurns);
+  if (otherReady) {
+    assert.equal(sim.selectActiveNeighbor('left', otherReady.id), true);
+    assert.equal(sim.getSnapshot().hud.selectedWeapon, unlockedWmd, 'Switching pick-mode shooter must preserve armed W.M.D.');
+  }
+
+  // Last Stand: KO 3 of 4 right neighbors -> last survivor activates Last Stand (+20 Shield)!
+  const rightIds = sim.getSnapshot().hud.rightNeighbors.map((n) => n.id);
+  for (let i = 0; i < 3; i++) {
+    simAny.damageNeighbor(rightIds[i], 200);
+  }
+  const lastSurvivor = sim.getSnapshot().hud.rightNeighbors.find((n) => n.alive)!;
+  assert.equal(lastSurvivor.lastStandActive, true, 'Final survivor on 2+ squad must activate Last Stand');
+  assert.ok((lastSurvivor.shieldHp ?? 0) >= 20, 'Last Stand must grant >= +20 Shield');
+
+  // AI neighbor selection respects cooldowns & personalities
+  const aiPick = pickBestAiNeighbor({
+    team: 'left',
+    neighbors: sim.getSnapshot().neighbors,
+    blocks: sim.getSnapshot().blocks,
+    trampolineShields: [],
+    personality: AI_PERSONALITY_ORDER[0],
+    rng: () => 0.4,
+  });
+  assert.ok(aiPick && (aiPick.cooldownTurns ?? 0) <= 0, 'pickBestAiNeighbor must choose an eligible ready neighbor');
+  sim.destroy();
+
+  // New Party Awards: Comeback Kid, Domino Master, Pancake Chef, Trickshot Legend (computePartyAwards caps at 4!)
+  const awardsA = computePartyAwards({
+    winner: 'left',
+    leftDestructionPct: 20,
+    rightDestructionPct: 25,
+    leftSelfDamage: 0,
+    rightSelfDamage: 0,
+    leftCratesBroken: 0,
+    rightCratesBroken: 0,
+    leftSniperHits: 0,
+    rightSniperHits: 0,
+    leftDirectHits: 0,
+    rightDirectHits: 0,
+    leftSurvivors: 1,
+    rightSurvivors: 0,
+    leftComeback: true,
+    leftMaxCollapseBlocks: 8,
+    leftCrushKos: 2,
+    leftTrickShots: 0,
+  });
+  const idsA = awardsA.map((a) => a.id);
+  assert.ok(idsA.includes('comeback_kid'), `Expected Comeback Kid award, got ${idsA.join(', ')}`);
+  assert.ok(idsA.includes('domino_master'), `Expected Domino Master award, got ${idsA.join(', ')}`);
+  assert.ok(idsA.includes('pancake_chef'), `Expected Pancake Chef award, got ${idsA.join(', ')}`);
+
+  const awardsB = computePartyAwards({
+    winner: 'right',
+    leftDestructionPct: 25,
+    rightDestructionPct: 20,
+    leftSelfDamage: 0,
+    rightSelfDamage: 0,
+    leftCratesBroken: 0,
+    rightCratesBroken: 0,
+    leftSniperHits: 0,
+    rightSniperHits: 0,
+    leftDirectHits: 0,
+    rightDirectHits: 0,
+    leftSurvivors: 0,
+    rightSurvivors: 2,
+    rightTrickShots: 2,
+  });
+  const idsB = awardsB.map((a) => a.id);
+  assert.ok(idsB.includes('trickshot_legend'), `Expected Trickshot Legend award, got ${idsB.join(', ')}`);
 });

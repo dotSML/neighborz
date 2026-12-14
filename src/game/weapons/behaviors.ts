@@ -3,13 +3,23 @@ import type { TeamId, Vec2, WeaponId } from '../types.ts';
 
 export const MOLE_BURROW_LAYERS = 2;
 export const BOOMERANG_RETURN_ACCEL_PER_TICK = 0.24;
+export const BOOMERANG_BACKSTAB_MULT = 1.35;
 export const MAGNET_VORTEX_DURATION = 1.15;
 export const MAGNET_VORTEX_RADIUS = 240;
 export const MAGNET_PULL_STRENGTH = 0.015;
+export const SNIPER_FLAK_RADIUS = 65;
+export const SNIPER_FLAK_DAMAGE = 38;
+export const SNIPER_JOINT_STRAIN_MULT = 3.2;
+export const BABZOOKA_AFTERBURNER_SPEED = 28;
+export const BABZOOKA_STEEL_MULT = 3.2;
+export const BABZOOKA_BRICK_MULT = 1.5;
 
 export function weaponHasMidFlightAbility(weapon: WeaponId, isMini: boolean): boolean {
   if (isMini) return false;
   return (
+    weapon === 'cow' ||
+    weapon === 'sniper' ||
+    weapon === 'babzooka' ||
     weapon === 'bird' ||
     weapon === 'cannon' ||
     weapon === 'boulder' ||
@@ -26,6 +36,41 @@ export function weaponHasMidFlightAbility(weapon: WeaponId, isMini: boolean): bo
 export function getWeaponAbilityCharges(weapon: WeaponId, isMini: boolean): number {
   if (!weaponHasMidFlightAbility(weapon, isMini)) return 0;
   return weapon === 'bird' ? 4 : 1;
+}
+
+/**
+ * Computes Boom-Cow Belly-Slam Stomp velocity: cancels outward rebound and plunges straight down!
+ */
+export function computeCowBellySlamVelocity(vel: Vec2): Vec2 {
+  return {
+    x: vel.x * 0.28,
+    y: Math.max(20, vel.y + 14),
+  };
+}
+
+/**
+ * Computes Bazooka Armor-Buster Afterburner straight-line lock heading (zero gravity drop).
+ */
+export function computeBabzookaAfterburnerHeading(
+  vel: Vec2,
+  team: TeamId
+): { heading: Vec2; angle: number; speed: number } {
+  const dir = team === 'left' ? 1 : -1;
+  const vx = Math.abs(vel.x) < 3.0 ? dir * 18 : vel.x;
+  const vy = Math.abs(vel.y) < 0.8 ? 0.5 : vel.y * 0.72;
+  const angle = Math.atan2(vy, vx);
+  return {
+    heading: { x: Math.cos(angle), y: Math.sin(angle) },
+    angle,
+    speed: BABZOOKA_AFTERBURNER_SPEED,
+  };
+}
+
+/**
+ * Computes continuous horizontal curve acceleration for Wrecking Boomerang when returning.
+ */
+export function computeBoomerangCurveAccel(team: TeamId): number {
+  return team === 'left' ? -BOOMERANG_RETURN_ACCEL_PER_TICK : BOOMERANG_RETURN_ACCEL_PER_TICK;
 }
 
 /**

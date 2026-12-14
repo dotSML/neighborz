@@ -11,12 +11,15 @@ import { NeighborhoodSimulation } from './src/game/simulation.ts';
 import type {
   AimPreview,
   AiDifficulty,
+  AiPersonalityId,
   ClientToServerMessage,
   MatchRulesConfig,
   PowerUpsMode,
   RoomPlayer,
   RoomState,
   ServerToClientMessage,
+  SquadArchetypePreset,
+  StreetMutatorId,
   TeamId,
   TemplateMapId,
   TurnOrderMode,
@@ -26,6 +29,36 @@ import type {
   WorldMode,
   WorldSnapshot,
 } from './src/game/types.ts';
+
+const VALID_SQUAD_PRESETS = new Set<SquadArchetypePreset>([
+  'balanced',
+  'classic_core',
+  'trickshot',
+  'demolition',
+  'random_draft',
+]);
+
+const VALID_AI_PERSONALITIES = new Set<AiPersonalityId>([
+  'demolitionist',
+  'trickshot',
+  'pyromaniac',
+  'sharpshooter',
+]);
+
+const VALID_STREET_MUTATORS = new Set<StreetMutatorId>([
+  'moon_gravity',
+  'glass_facades',
+  'pinball_sky',
+  'gale_winds',
+  'double_crates',
+  'explosive_rooms',
+  'fast_sudden_death',
+]);
+
+interface TacticalSimActions {
+  performRoomHop?: (team: TeamId, spotIndex?: number) => boolean;
+  performBrace?: (team: TeamId) => boolean;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -158,6 +191,33 @@ function sanitizeMatchRules(raw: unknown): Partial<MatchRulesConfig> | undefined
     out.magnetBombEnabled = obj.magnetBombEnabled;
     hasAny = true;
   }
+  if (typeof obj.squadPreset === 'string' && VALID_SQUAD_PRESETS.has(obj.squadPreset as SquadArchetypePreset)) {
+    out.squadPreset = obj.squadPreset as SquadArchetypePreset;
+    hasAny = true;
+  }
+  if (obj.seriesBestOf === 1 || obj.seriesBestOf === 3) {
+    out.seriesBestOf = obj.seriesBestOf;
+    hasAny = true;
+  }
+  if (typeof obj.aiPersonality === 'string' && VALID_AI_PERSONALITIES.has(obj.aiPersonality as AiPersonalityId)) {
+    out.aiPersonality = obj.aiPersonality as AiPersonalityId;
+    hasAny = true;
+  }
+  if (Array.isArray(obj.mutators)) {
+    const deduped: StreetMutatorId[] = [];
+    for (const item of obj.mutators) {
+      if (
+        typeof item === 'string' &&
+        VALID_STREET_MUTATORS.has(item as StreetMutatorId) &&
+        !deduped.includes(item as StreetMutatorId)
+      ) {
+        deduped.push(item as StreetMutatorId);
+        if (deduped.length >= 4) break;
+      }
+    }
+    out.mutators = deduped;
+    hasAny = true;
+  }
 
   return hasAny ? out : undefined;
 }
@@ -192,7 +252,10 @@ function serializeRoom(room: ServerRoom): RoomState {
     worldSeed: room.worldSeed,
     mirrorMode: room.mirrorMode,
     enabledMaps: [...room.enabledMaps],
-    rules: { ...room.rules },
+    rules: {
+      ...room.rules,
+      ...(room.rules.mutators ? { mutators: [...room.rules.mutators] } : {}),
+    },
     players: Array.from(room.players.values()),
   };
 }
@@ -256,7 +319,7 @@ function startRoomMatch(room: ServerRoom): void {
   room.status = 'playing';
   const aiTeams = computeRoomAiTeams(room);
 
-  room.sim = new NeighborhoodSimulation({
+  const simConfig = {
     aiTeams,
     worldMode: room.worldMode,
     worldSeed: room.worldSeed,
@@ -264,7 +327,12 @@ function startRoomMatch(room: ServerRoom): void {
     enabledMaps: room.enabledMaps,
     strictWeaponLock: true,
     ...room.rules,
-  });
+    ...(room.rules.squadPreset ? { squadPreset: room.rules.squadPreset } : {}),
+    ...(room.rules.mutators ? { mutators: [...room.rules.mutators] } : {}),
+    ...(room.rules.aiPersonality ? { aiPersonality: room.rules.aiPersonality } : {}),
+  } as ConstructorParameters<typeof NeighborhoodSimulation>[0];
+
+  room.sim = new NeighborhoodSimulation(simConfig);
   room.gameoverSettleTicks = 0;
 
   const initialSnapshot = room.sim.getSnapshot(1);
@@ -566,6 +634,48 @@ function handleClientMessage(client: ConnectedClient, msg: ClientToServerMessage
       const targetWorld =
         msg.targetWorld !== undefined ? (sanitizeVec2(msg.targetWorld, 20_000) ?? undefined) : undefined;
       room.sim.triggerActiveAbility(player.team, targetWorld);
+      break;
+    }
+
+    case 'room_hop': {
+      const room = client.roomCode ? rooms.get(client.roomCode) : null;
+      if (!room || room.status !== 'playing' || !room.sim) return;
+      const player = room.players.get(client.id);
+      if (!player) return;
+      const meta = room.sim.getTurnMeta();
+      if (meta.activeTeam !== player.team || meta.phase !== 'aiming') return;
+
+      let spotIndex: number | undefined;
+      if (msg.spotIndex !== undefined) {
+        if (
+          typeof msg.spotIndex !== 'number' ||
+          !Number.isInteger(msg.spotIndex) ||
+          msg.spotIndex < 0 ||
+          msg.spotIndex >= 64
+        ) {
+          return;
+        }
+        spotIndex = msg.spotIndex;
+      }
+
+      const simWithTactics = room.sim as NeighborhoodSimulation & TacticalSimActions;
+      if (simWithTactics.performRoomHop?.(player.team, spotIndex)) {
+        room.sim.setAimPreview(null);
+        broadcastRoom(room, { type: 'aim_broadcast', aim: null });
+      }
+      break;
+    }
+
+    case 'brace': {
+      const room = client.roomCode ? rooms.get(client.roomCode) : null;
+      if (!room || room.status !== 'playing' || !room.sim) return;
+      const player = room.players.get(client.id);
+      if (!player) return;
+      const meta = room.sim.getTurnMeta();
+      if (meta.activeTeam !== player.team || meta.phase !== 'aiming') return;
+
+      const simWithTactics = room.sim as NeighborhoodSimulation & TacticalSimActions;
+      simWithTactics.performBrace?.(player.team);
       break;
     }
   }

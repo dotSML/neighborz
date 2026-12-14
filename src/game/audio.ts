@@ -2140,6 +2140,316 @@ export class SoundEngine {
         break;
       }
 
+      case 'fire_ignite': {
+        if (this.shouldThrottle('fire_ignite', now, 0.06)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.22);
+        // Warm whoosh ignition + crackling kindling sparks
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.24,
+          color: 'brown',
+          filterType: 'bandpass',
+          freqStart: 320,
+          freqEnd: 1120,
+          q: 1.3,
+          volume: 0.16,
+          attack: 0.012,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now + 0.03,
+          duration: 0.14,
+          color: 'white',
+          filterType: 'highpass',
+          freqStart: 2800,
+          volume: 0.09,
+          attack: 0.004,
+        });
+        break;
+      }
+
+      case 'fire_spread': {
+        if (this.shouldThrottle('fire_spread', now, 0.09)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.18);
+        // Quick ember crackle & flame lick
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.15,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 1850,
+          freqEnd: 920,
+          q: 2.2,
+          volume: 0.095,
+          attack: 0.005,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.08,
+          type: 'triangle',
+          freqStart: this.pitchJitter(520),
+          freqEnd: 240,
+          volume: 0.055,
+        });
+        break;
+      }
+
+      case 'steel_conduct': {
+        if (this.shouldThrottle('steel_conduct', now, 0.045)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.34);
+        // High-voltage metallic arc ZZZAP + steel ring resonance
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.18,
+          type: 'sawtooth',
+          freqStart: this.pitchJitter(1680),
+          freqMid: { at: 0.05, freq: 520 },
+          freqEnd: 2150,
+          volume: 0.12,
+          filterFreq: 3200,
+        });
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.2,
+          type: 'sine',
+          freqStart: 1320,
+          freqEnd: 1240,
+          volume: 0.075,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.12,
+          color: 'white',
+          filterType: 'highpass',
+          freqStart: 3000,
+          volume: 0.12,
+          attack: 0.001,
+        });
+        break;
+      }
+
+      case 'volcano_erupt': {
+        const out = this.createVoiceOutput(ctx, pan, 0.56);
+        // Deep volcanic eruption rumble + pressurized magma blast
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.65,
+          type: 'sine',
+          freqStart: 112,
+          freqMid: { at: 0.14, freq: 62 },
+          freqEnd: 26,
+          volume: 0.34,
+          attack: 0.005,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.72,
+          color: 'brown',
+          filterType: 'lowpass',
+          freqStart: 1050,
+          freqEnd: 140,
+          volume: 0.3,
+          attack: 0.015,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now + 0.04,
+          duration: 0.42,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 1400,
+          freqEnd: 460,
+          q: 1.4,
+          volume: 0.14,
+        });
+        break;
+      }
+
+      case 'neighbor_glass_crash': {
+        if (this.shouldThrottle('neighbor_glass_crash', now, 0.05)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.36);
+        // Slapstick body thud + sparkling pane crash-through!
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.12,
+          type: 'sine',
+          freqStart: 190,
+          freqEnd: 68,
+          volume: 0.18,
+          attack: 0.002,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.14,
+          color: 'white',
+          filterType: 'highpass',
+          freqStart: 2900,
+          volume: 0.16,
+          attack: 0.001,
+        });
+        [2340, 3120, 4180, 5200].forEach((freq, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + idx * 0.018,
+            duration: 0.11,
+            type: 'sine',
+            freqStart: this.pitchJitter(freq, 0.1),
+            freqEnd: freq * 0.85,
+            volume: 0.055,
+            attack: 0.001,
+          });
+        });
+        break;
+      }
+
+      case 'room_hop': {
+        const out = this.createVoiceOutput(ctx, pan, 0.18);
+        // Snappy cartoon zip swoosh + soft landing hop
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.18,
+          type: 'sine',
+          freqStart: 280,
+          freqMid: { at: 0.09, freq: 840 },
+          freqEnd: 460,
+          volume: 0.13,
+          attack: 0.004,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now,
+          duration: 0.12,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 700,
+          freqEnd: 2100,
+          q: 2.2,
+          volume: 0.09,
+        });
+        break;
+      }
+
+      case 'neighbor_brace': {
+        const out = this.createVoiceOutput(ctx, pan, 0.24);
+        // Solid metallic shield lock-in thud + resonant barrier hum
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.14,
+          type: 'triangle',
+          freqStart: 260,
+          freqEnd: 95,
+          volume: 0.18,
+          attack: 0.002,
+        });
+        [440, 659.25].forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + 0.025 + idx * 0.035,
+            duration: 0.22,
+            type: 'sine',
+            freqStart: f,
+            freqEnd: f * 1.04,
+            volume: 0.09,
+          });
+        });
+        break;
+      }
+
+      case 'hype_ready': {
+        const out = this.createVoiceOutput(ctx, pan, 0.42);
+        // Triumphant brassy 4-note W.M.D. fanfare!
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + idx * 0.065,
+            duration: idx === 3 ? 0.42 : 0.18,
+            type: idx % 2 === 0 ? 'sawtooth' : 'triangle',
+            freqStart: f,
+            volume: idx === 3 ? 0.14 : 0.1,
+            attack: 0.008,
+            filterFreq: 2400,
+          });
+        });
+        break;
+      }
+
+      case 'last_stand': {
+        const out = this.createVoiceOutput(ctx, pan, 0.44);
+        // Dramatic clutch adrenaline power chord + deep heartbeat thump
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.28,
+          type: 'sine',
+          freqStart: 130,
+          freqEnd: 46,
+          volume: 0.24,
+          attack: 0.003,
+        });
+        [293.66, 440, 587.33, 739.99].forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + 0.03 + idx * 0.04,
+            duration: 0.44,
+            type: 'triangle',
+            freqStart: f,
+            volume: 0.095,
+            attack: 0.015,
+          });
+        });
+        break;
+      }
+
+      case 'trick_shot': {
+        if (this.shouldThrottle('trick_shot', now, 0.08)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.34);
+        // Crisp arcade trick-shot sparkle arpeggio!
+        [783.99, 987.77, 1174.66, 1567.98].forEach((f, idx) => {
+          this.triggerTone(ctx, out, {
+            startTime: now + idx * 0.042,
+            duration: 0.22,
+            type: 'sine',
+            freqStart: f,
+            volume: 0.1,
+            attack: 0.003,
+          });
+        });
+        break;
+      }
+
+      case 'supply_drop': {
+        const out = this.createVoiceOutput(ctx, pan, 0.26);
+        // Airy descending parachute whistle + soft canopy pop
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.34,
+          type: 'sine',
+          freqStart: 1120,
+          freqEnd: 540,
+          volume: 0.085,
+          attack: 0.02,
+        });
+        this.triggerNoise(ctx, out, {
+          startTime: now + 0.18,
+          duration: 0.12,
+          color: 'white',
+          filterType: 'bandpass',
+          freqStart: 1100,
+          freqEnd: 520,
+          q: 1.8,
+          volume: 0.09,
+        });
+        break;
+      }
+
+      case 'speech_bark': {
+        if (this.shouldThrottle('speech_bark', now, 0.12)) return;
+        const out = this.createVoiceOutput(ctx, pan, 0.08);
+        // Subtle friendly comic bubble pop
+        this.triggerTone(ctx, out, {
+          startTime: now,
+          duration: 0.055,
+          type: 'sine',
+          freqStart: this.pitchJitter(460, 0.18),
+          freqEnd: 740,
+          volume: 0.06,
+          attack: 0.003,
+        });
+        break;
+      }
+
       default:
         break;
     }

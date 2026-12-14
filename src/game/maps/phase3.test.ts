@@ -9,6 +9,7 @@ import {
   computeTrampolineDeflection,
   computeWindForMode,
   createTrampolineShield,
+  pickCratePowerUp,
 } from '../powerups.ts';
 import { NeighborhoodSimulation } from '../simulation.ts';
 
@@ -87,11 +88,13 @@ test('Phase 3: breaking a Golden Bonus Crate triggers tactical power-up and all 
   sim.triggerPowerUp('left', 'double_overcharge');
   assert.equal(sim.getSnapshot().hud.overchargeTeam?.left, true);
 
-  // 5. Gust Shifter flips wind strongly (>= 7.4 magnitude)
-  const flipped = computeGustShiftWind(4.0, 'left', 0.5);
-  assert.ok(flipped <= -7.4, `Expected strong flipped wind <= -7.4, got ${flipped}`);
+  // 5. Gust Shifter pushes a strong tailwind strictly IN FAVOR of earningTeam (>= 7.4 magnitude)
+  const leftTailwind = computeGustShiftWind(4.0, 'left', 0.5);
+  assert.ok(leftTailwind >= 7.4, `Expected strong favorable tailwind >= 7.4 for left, got ${leftTailwind}`);
+  const rightTailwind = computeGustShiftWind(-4.0, 'right', 0.5);
+  assert.ok(rightTailwind <= -7.4, `Expected strong favorable tailwind <= -7.4 for right, got ${rightTailwind}`);
   sim.triggerPowerUp('left', 'gust_shifter');
-  assert.ok(Math.abs(sim.getSnapshot().hud.wind) >= 7.4);
+  assert.ok(sim.getSnapshot().hud.wind >= 7.4, 'Gust Shifter for left must blow strongly rightward');
 
   // 6. Breaking an actual Golden Bonus Crate in the neutral shed awards a power-up!
   const simAny = sim as unknown as {
@@ -158,4 +161,85 @@ test('Phase 3: Swept Trampoline Shield blocks supersonic Sniper rounds and stays
     { x: rightShield.x - 36, y: rightShield.y }
   );
   assert.ok(swept && swept.hit && swept.newVel.x < -10, 'Swept segment check must deflect fast Sniper shots');
+});
+
+test('Phase 3 (Wave 2A): state-weighted crates, perched landscape crates, Turn-5 supply drop, mutators & Sudden Death 2.0 telegraph', () => {
+  // 1. State-weighted pickCratePowerUp prevents leader back-to-back double_overcharge and favors repair/shield when trailing
+  let leaderDoubleCount = 0;
+  let trailingDefenseCount = 0;
+  for (let i = 0; i < 40; i++) {
+    const r = (i + 0.5) / 40;
+    const leaderPick = pickCratePowerUp(() => r, {
+      aliveDiff: 2,
+      houseIntegrityPct: 95,
+      lastPowerUp: 'double_overcharge',
+    });
+    if (leaderPick === 'double_overcharge') leaderDoubleCount++;
+
+    const trailPick = pickCratePowerUp(() => r, {
+      aliveDiff: -2,
+      houseIntegrityPct: 50,
+    });
+    if (trailPick === 'duct_tape_repair' || trailPick === 'trampoline_shield') trailingDefenseCount++;
+  }
+  assert.equal(leaderDoubleCount, 0, 'Leading team with previous double_overcharge must never roll back-to-back double_overcharge');
+  assert.ok(trailingDefenseCount >= 18, `Trailing damaged team should roll repair/shield frequently, got ${trailingDefenseCount}/40`);
+
+  // 2. Non-meadow landscapes spawn perched Golden Bonus Crates in Quick Match!
+  const volcanoSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['treehouse'],
+    landscapeFeatureOverride: 'volcano_vent',
+    powerUpsMode: 'standard',
+    worldSeed: 'VOLCANO-CRATE-1',
+  });
+  const landCrates = volcanoSim.getSnapshot().blocks.filter((b) => b.propKind === 'bonus_crate');
+  assert.ok(landCrates.length >= 2, `Expected perched Golden Crates on volcano_vent, got ${landCrates.length}`);
+  volcanoSim.destroy();
+
+  // 3. Mutators (fast_sudden_death, glass_facades, gale_winds, double_crates, pinball_sky, moon_gravity) + Turn-5 Supply Drop + SD 2.0 pendingStormX telegraph!
+  const mutSim = new NeighborhoodSimulation({
+    aiTeams: { left: false, right: false },
+    mirrorMode: true,
+    enabledMaps: ['suburban_classic'],
+    powerUpsMode: 'standard',
+    windMode: 'chaotic',
+    suddenDeathTurn: 12,
+    mutators: ['fast_sudden_death', 'glass_facades', 'gale_winds', 'double_crates', 'pinball_sky', 'moon_gravity'],
+    worldSeed: 'MUT-TEST-1',
+  });
+  const initSnap = mutSim.getSnapshot();
+  assert.equal(
+    initSnap.hud.activeAnomaly?.kind,
+    'moon_gravity',
+    'moon_gravity mutator must expose activeAnomaly=moon_gravity from Turn 1 so sightlines stay synced'
+  );
+  assert.ok((initSnap.arenaGadgets?.length ?? 0) > 0, 'pinball_sky mutator must spawn arena gadgets even in standard mode');
+  assert.ok(initSnap.mysteryBoxes.length >= 4, 'double_crates mutator must spawn extra mystery boxes');
+  assert.ok(Math.abs(initSnap.hud.wind) >= 6.5, `gale_winds must start strong, got ${initSnap.hud.wind}`);
+
+  const simAny = mutSim as unknown as { advanceTurn: () => void };
+  let sawSupplyDrop = false;
+  let sawTelegraphBeforeSd = false;
+  let sawSdWmdDrop = false;
+  // Advance turns 2..7 (fast_sudden_death shifts SD from 12 -> 7; Turn 6 telegraphs pendingStormX, Turn 7 triggers SD + W.M.D. drop!)
+  for (let t = 2; t <= 7; t++) {
+    mutSim.drainEvents();
+    simAny.advanceTurn();
+    const s = mutSim.getSnapshot();
+    const evts = mutSim.drainEvents();
+    assert.equal(s.hud.activeAnomaly?.kind, 'moon_gravity', 'moon_gravity mutator must persist across turns');
+    if (t === 5 && evts.some((e) => e.type === 'supply_drop')) sawSupplyDrop = true;
+    if (t === 6 && s.hud.pendingStormX !== null && s.hud.pendingStormX !== undefined) {
+      sawTelegraphBeforeSd = true;
+    }
+    if (t === 7 && s.hud.suddenDeathActive && evts.some((e) => e.type === 'supply_drop')) {
+      sawSdWmdDrop = true;
+    }
+  }
+  assert.equal(sawSupplyDrop, true, 'Turn 5 must trigger a contested center Supply Drop in standard mode');
+  assert.equal(sawTelegraphBeforeSd, true, 'Sudden Death 2.0 must telegraph pendingStormX 1 turn before striking');
+  assert.equal(sawSdWmdDrop, true, 'First Sudden Death turn must drop a contested center W.M.D. Parachute');
+  mutSim.destroy();
 });

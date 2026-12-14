@@ -55,7 +55,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
     blocks.push({ x: 286, y: sc1, w: 292, h: slabH, material: 'wood', style: 'gothic_rib' });
     blocks.push({ x: -342, y: f1 - 26, w: 36, h: 52, material: 'prop', propKind: 'steam_boiler' });
     blocks.push({ x: -206, y: f1 - 28, w: 38, h: 56, material: 'prop', propKind: 'bell' });
-    blocks.push({ x: -69, y: f1 - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+    blocks.push({ x: -69, y: f1 - h1 + 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
     blocks.push({ x: 69, y: f1 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
     blocks.push({ x: 206, y: f1 - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
     ornaments.push({
@@ -118,7 +118,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
     blocks.push({ x: 265, y: sc3, w: 278, h: slabH, material: 'wood', style: 'gothic_rib' });
     blocks.push({ x: -313, y: f3 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
     blocks.push({ x: -183, y: f3 - 26, w: 28, h: 52, material: 'prop', propKind: 'lantern' });
-    blocks.push({ x: 0, y: f3 - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+    blocks.push({ x: 0, y: f3 - h3 + 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
     blocks.push({ x: 183, y: f3 - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
     ornaments.push({
       kind: 'rose_window',
@@ -246,7 +246,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
         style: 'gothic_rib',
       });
       if (ct === 0) {
-        blocks.push({ x: 0, y: crossF4Y - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+        blocks.push({ x: 0, y: crossF4Y - h + 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
       }
       cy = ceilY;
     }
@@ -328,7 +328,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
     blocks.push({ x: 300, y: sc1, w: 308, h: slabH, material: 'wood', style: 'marble_colonnade' });
     blocks.push({ x: -360, y: f1 - 26, w: 36, h: 52, material: 'prop', propKind: 'steam_boiler' });
     blocks.push({ x: -216, y: f1 - 26, w: 28, h: 52, material: 'prop', propKind: 'plant' });
-    blocks.push({ x: -72, y: f1 - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+    blocks.push({ x: -72, y: f1 - h1 + 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
     blocks.push({ x: 72, y: f1 - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
     blocks.push({ x: 216, y: f1 - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
     ornaments.push({
@@ -509,7 +509,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       });
     }
     blocks.push({ x: 0, y: sc5, w: 316, h: slabH, material: 'wood', style: 'marble_colonnade' });
-    blocks.push({ x: -70, y: f5 - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+    blocks.push({ x: -70, y: f5 - h5 + 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
     blocks.push({ x: 70, y: f5 - 26, w: 42, h: 52, material: 'prop', propKind: 'telescope' });
     curY = c5;
 
@@ -592,22 +592,42 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       const cols = t === 2 ? [-384, -256, -128, 128, 256, 384] : [-384, -256, -128, 0, 128, 256, 384];
       for (const cx of cols) {
         const isFront = cx === 384;
+        const isSteelPier = t === 0 && (cx === -128 || cx === 128);
         blocks.push({
           x: cx,
           y: fY - h * 0.5,
           w: isFront ? 20 : 24,
           h,
-          material: isFront ? 'glass' : t === 0 || Math.abs(cx) === 384 ? 'brick' : 'wood',
-          style: isFront ? 'stained_glass' : t === 0 ? 'marble_colonnade' : 'copper_mansard',
+          material: isFront
+            ? 'glass'
+            : isSteelPier
+              ? 'steel'
+              : t === 0 || Math.abs(cx) === 384
+                ? 'brick'
+                : 'wood',
+          style: isFront
+            ? 'stained_glass'
+            : isSteelPier
+              ? 'steel'
+              : t === 0
+                ? 'marble_colonnade'
+                : 'copper_mansard',
         });
       }
       blocks.push({ x: -268, y: scY, w: 276, h: slabH, material: 'wood', style: 'copper_mansard' });
-      blocks.push({ x: 0, y: scY, w: 252, h: slabH, material: 'wood', style: 'copper_mansard' });
+      blocks.push({
+        x: 0,
+        y: scY,
+        w: 252,
+        h: slabH,
+        material: t === 0 ? 'steel' : 'wood',
+        style: t === 0 ? 'steel' : 'copper_mansard',
+      });
       blocks.push({ x: 268, y: scY, w: 276, h: slabH, material: 'wood', style: 'copper_mansard' });
 
       if (t === 0) {
         blocks.push({ x: -320, y: fY - 26, w: 36, h: 52, material: 'prop', propKind: 'steam_boiler' });
-        blocks.push({ x: -64, y: fY - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+        blocks.push({ x: -64, y: fY - h + 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
         blocks.push({ x: 64, y: fY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
         blocks.push({ x: 192, y: fY - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
         ornaments.push({
@@ -630,7 +650,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       } else {
         blocks.push({ x: -320, y: fY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
         blocks.push({ x: -192, y: fY - 26, w: 28, h: 52, material: 'prop', propKind: 'lantern' });
-        blocks.push({ x: 0, y: fY - 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
+        blocks.push({ x: 0, y: fY - h + 27, w: 44, h: 54, material: 'prop', propKind: 'chandelier' });
         blocks.push({ x: 192, y: fY - 25, w: 38, h: 50, material: 'prop', propKind: 'firework_stash' });
       }
       curY = cY;
@@ -1368,12 +1388,12 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       { x: -192, y: -343, w: 22, h: 114, material: 'glass' },
       { x: -64, y: -343, w: 26, h: 114, material: 'wood' },
       { x: 64, y: -343, w: 26, h: 114, material: 'wood' },
-      { x: 192, y: -343, w: 20, h: 114, material: 'glass' },
+      { x: 192, y: -343, w: 22, h: 114, material: 'wood' },
       { x: 328, y: -343, w: 20, h: 114, material: 'glass' },
       { x: -260, y: -310, w: 34, h: 48, material: 'prop', propKind: 'tnt' },
       { x: -128, y: -308, w: 40, h: 44, material: 'prop', propKind: 'tv' },
       { x: 0, y: -312, w: 24, h: 52, material: 'prop', propKind: 'lamp' },
-      { x: 128, y: -313, w: 44, h: 54, material: 'prop', propKind: 'chandelier' },
+      { x: 128, y: -373, w: 44, h: 54, material: 'prop', propKind: 'chandelier' },
       // Story 3 decks (y: -400..-422)
       { x: -176, y: -411, w: 340, h: 22, material: 'wood' },
       { x: 176, y: -411, w: 340, h: 22, material: 'wood' },
@@ -1636,13 +1656,14 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
         const isOuter = ci === 0 || ci === cols.length - 1;
         const isRightOuter = ci === cols.length - 1;
         const useGlass = isRightOuter && t >= 9;
+        const isCoreSteel = t === 0 && !isOuter;
         blocks.push({
           x: cx,
           y: wallCy,
           w: useGlass ? 20 : isOuter ? (t <= 6 ? 26 : 24) : 22,
           h,
-          material: useGlass ? 'glass' : t <= 7 || isOuter ? 'brick' : 'wood',
-          style: useGlass ? 'standard' : t % 3 === 0 ? 'brick_deco' : 'steel',
+          material: useGlass ? 'glass' : isCoreSteel ? 'steel' : t <= 7 || isOuter ? 'brick' : 'wood',
+          style: useGlass ? 'standard' : isCoreSteel ? 'steel' : t % 3 === 0 ? 'brick_deco' : 'steel',
         });
       }
 
@@ -1656,14 +1677,16 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
       if (t === 13) blocks.push({ x: -46, y: floorY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
 
       // Split wide lower decks (t <= 4) over central column x=0 for crisp structural joints
+      // Promote Story-1 podium transfer deck (t === 0) to genuine conductive steel girders!
       if (t <= 4) {
         const segW = hw + 22;
+        const deckMat = t === 0 ? 'steel' : 'wood';
         blocks.push({
           x: -segW * 0.5 - 1,
           y: slabCy,
           w: segW - 2,
           h: slabH,
-          material: 'wood',
+          material: deckMat,
           style: 'steel',
         });
         blocks.push({
@@ -1671,7 +1694,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
           y: slabCy,
           w: segW - 2,
           h: slabH,
-          material: 'wood',
+          material: deckMat,
           style: 'steel',
         });
       } else {
@@ -2328,13 +2351,14 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
         const cx = tier.cols[ci];
         const isEdge = ci === 0 || ci === tier.cols.length - 1;
         const useGlass = isEdge && t >= 13 && t % 2 === 1;
+        const isCoreSteel = t === 0 && (cx === -132 || cx === 0 || cx === 132);
         blocks.push({
           x: cx,
           y: curY - tier.h * 0.5,
           w: useGlass ? 20 : isEdge ? 24 : 20,
           h: tier.h,
-          material: useGlass ? 'glass' : tier.mat,
-          style: useGlass ? 'standard' : isEdge ? 'brick_deco' : 'steel',
+          material: useGlass ? 'glass' : isCoreSteel ? 'steel' : tier.mat,
+          style: useGlass ? 'standard' : isCoreSteel ? 'steel' : isEdge ? 'brick_deco' : 'steel',
         });
       }
       blocks.push({
@@ -2342,7 +2366,7 @@ export const HOUSE_MAPS: Record<TemplateMapId, HouseMapSpec> = {
         y: curY - tier.h - slabH * 0.5,
         w: tier.slabW,
         h: slabH,
-        material: t === tiers.length - 1 ? 'roof' : 'wood',
+        material: t === tiers.length - 1 ? 'roof' : t === 0 ? 'steel' : 'wood',
         style: 'steel',
       });
       if (tier.tntX !== undefined) {

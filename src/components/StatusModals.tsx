@@ -1,4 +1,21 @@
-import { Award, Camera, Keyboard, SlidersHorizontal, Sparkles, Trophy, Volume2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  Award,
+  CalendarDays,
+  Camera,
+  Check,
+  Crown,
+  Flame,
+  Keyboard,
+  Share2,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Swords,
+  Trophy,
+  Volume2,
+} from 'lucide-react';
 import { TEAM_META } from '../game/constants';
 import type { GameMode, MatchStats, TeamId } from '../game/types';
 
@@ -18,6 +35,9 @@ export interface PauseModalProps {
 const CONTROLS_CHEATSHEET: Array<{ keys: string; label: string }> = [
   { keys: 'Drag / WASD / Arrows', label: 'Aim & pull slingshot' },
   { keys: 'Release / Space', label: 'Fire & mid-air special' },
+  { keys: '1–6 / [ ]', label: 'Pick Neighbor' },
+  { keys: 'Q / B', label: 'Room-Hop / Brace' },
+  { keys: 'X', label: 'Arm W.M.D.' },
   { keys: 'F / E / O', label: 'Focus Shooter / Enemy / Map' },
   { keys: 'Hold Tab / V', label: 'Peek Full Map' },
   { keys: 'H / Right-Drag', label: 'Pan zoomed camera' },
@@ -176,11 +196,36 @@ export function PauseModal({
   );
 }
 
+export interface GauntletResultSummary {
+  stageTitle: string;
+  starsEarned: number;
+  hasNextStage: boolean;
+  onNextStage?: () => void;
+}
+
+export interface DailyResultSummary {
+  dateKey: string;
+  bestTurns: number | null;
+  streak: number;
+  onShareSeed?: () => void;
+}
+
+export interface SeriesResultSummary {
+  round: number;
+  leftWins: number;
+  rightWins: number;
+  isSeriesOver: boolean;
+  onNextRound?: () => void;
+}
+
 export interface GameOverModalProps {
   stats: MatchStats;
   mode: GameMode;
   localTeam: TeamId | null;
   isOnlineHost: boolean;
+  gauntletResult?: GauntletResultSummary | null;
+  dailyResult?: DailyResultSummary | null;
+  seriesResult?: SeriesResultSummary | null;
   onPlayAgain: () => void;
   onOpenMatchSetup?: () => void;
   onBackToTitle: () => void;
@@ -191,10 +236,21 @@ export function GameOverModal({
   mode,
   localTeam,
   isOnlineHost,
+  gauntletResult,
+  dailyResult,
+  seriesResult,
   onPlayAgain,
   onOpenMatchSetup,
   onBackToTitle,
 }: GameOverModalProps) {
+  const [sharedCopied, setSharedCopied] = useState(false);
+
+  useEffect(() => {
+    if (!sharedCopied) return;
+    const t = window.setTimeout(() => setSharedCopied(false), 1800);
+    return () => window.clearTimeout(t);
+  }, [sharedCopied]);
+
   const winnerMeta = TEAM_META[stats.winner];
   const playerWon =
     mode === 'local_pvp'
@@ -203,18 +259,35 @@ export function GameOverModal({
         ? stats.winner === 'left'
         : localTeam === stats.winner;
 
-  const heading =
-    mode === 'local_pvp'
-      ? `${winnerMeta.name} Wins!`
-      : playerWon
-        ? 'Street Victory!'
-        : `${winnerMeta.name} Wins`;
+  const isSeriesOver = seriesResult?.isSeriesOver ?? false;
+  const isMidSeries = Boolean(seriesResult && !seriesResult.isSeriesOver);
+  const canContinueControl = mode !== 'online' || isOnlineHost;
+  const showNextStageCta = Boolean(
+    gauntletResult && gauntletResult.hasNextStage && gauntletResult.onNextStage && gauntletResult.starsEarned > 0
+  );
+  const showNextRoundCta = Boolean(isMidSeries && seriesResult?.onNextRound && canContinueControl);
+
+  const heading = isSeriesOver
+    ? `${winnerMeta.name} Takes the Series!`
+    : isMidSeries
+      ? `Round ${seriesResult!.round} to ${winnerMeta.name}!`
+      : mode === 'local_pvp'
+        ? `${winnerMeta.name} Wins!`
+        : playerWon
+          ? 'Street Victory!'
+          : `${winnerMeta.name} Wins`;
 
   const leftAccuracy =
     stats.leftShots > 0 ? Math.min(100, Math.round((stats.leftHits / stats.leftShots) * 100)) : 0;
   const rightAccuracy =
     stats.rightShots > 0 ? Math.min(100, Math.round((stats.rightHits / stats.rightShots) * 100)) : 0;
   const awards = stats.awards ?? [];
+
+  const handleShareDaily = () => {
+    if (!dailyResult?.onShareSeed) return;
+    dailyResult.onShareSeed();
+    setSharedCopied(true);
+  };
 
   return (
     <div
@@ -230,10 +303,12 @@ export function GameOverModal({
           style={{ backgroundColor: winnerMeta.primary }}
         >
           <div className="w-10 h-10 rounded-full bg-amber-300 text-[#0f172a] border-2 border-[#1e293b] flex items-center justify-center shadow-[0_2px_0_#1e293b] mb-1.5">
-            <Trophy className="w-5 h-5" />
+            {isSeriesOver ? <Crown className="w-5 h-5" /> : <Trophy className="w-5 h-5" />}
           </div>
           <span className="font-display text-[11px] font-extrabold uppercase tracking-widest opacity-90">
-            {winnerMeta.name} Rules The Block · {stats.turnsPlayed} {stats.turnsPlayed === 1 ? 'Turn' : 'Turns'}
+            {isSeriesOver
+              ? `Series Champion · ${stats.turnsPlayed} ${stats.turnsPlayed === 1 ? 'Turn' : 'Turns'}`
+              : `${winnerMeta.name} Rules The Block · ${stats.turnsPlayed} ${stats.turnsPlayed === 1 ? 'Turn' : 'Turns'}`}
           </span>
           <h2 id="gameover-title" className="font-display text-2xl sm:text-3xl font-extrabold leading-tight mt-0.5">
             {heading}
@@ -241,6 +316,143 @@ export function GameOverModal({
         </div>
 
         <div className="p-4 sm:p-5 overflow-y-auto flex flex-col gap-4">
+          {/* Best-of-3 Series Scoreboard Panel */}
+          {seriesResult && (
+            <div
+              data-testid="gameover-series-panel"
+              className="p-3 rounded-xl bg-amber-50 border-2 border-[#1e293b] shadow-[0_2px_0_rgba(30,41,59,0.2)] flex flex-col gap-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                  <Swords className="w-3.5 h-3.5 text-[#d9483b]" />
+                  Best of 3 · Round {seriesResult.round}
+                </span>
+                {seriesResult.isSeriesOver ? (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-400 text-[#0f172a] border border-[#1e293b] font-display text-[10px] font-black uppercase">
+                    Series Complete
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-[#2563eb] text-white border border-[#1e293b] font-display text-[10px] font-black uppercase">
+                    Mutator Draft Next
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 bg-white rounded-lg border border-[#d4b88c] px-3 py-2">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-display text-xs font-extrabold text-[#b9382c]">Maple</span>
+                  <div className="flex items-center gap-1">
+                    {[0, 1].map((pip) => (
+                      <span
+                        key={pip}
+                        className={`w-3.5 h-3.5 rounded-full border-2 border-[#1e293b] ${
+                          pip < seriesResult.leftWins ? 'bg-[#d9483b]' : 'bg-slate-200'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <span className="font-mono-num text-base font-black text-slate-900 px-1">
+                  {seriesResult.leftWins} – {seriesResult.rightWins}
+                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1">
+                    {[0, 1].map((pip) => (
+                      <span
+                        key={pip}
+                        className={`w-3.5 h-3.5 rounded-full border-2 border-[#1e293b] ${
+                          pip < seriesResult.rightWins ? 'bg-[#2563eb]' : 'bg-slate-200'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span className="font-display text-xs font-extrabold text-[#2563eb]">Oak</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Gauntlet Stage Star Result Panel */}
+          {gauntletResult && (
+            <div
+              data-testid="gameover-gauntlet-panel"
+              className="p-3.5 rounded-xl bg-amber-50/95 border-2 border-[#1e293b] shadow-[0_2px_0_rgba(30,41,59,0.2)] flex flex-col items-center gap-2"
+            >
+              <span className="font-display text-[11px] font-extrabold uppercase tracking-wider text-amber-800">
+                Street Gauntlet · {gauntletResult.stageTitle}
+              </span>
+              <div className="flex items-center justify-center gap-2" aria-label={`${gauntletResult.starsEarned} of 3 stars earned`}>
+                {[1, 2, 3].map((idx) => {
+                  const earned = idx <= gauntletResult.starsEarned;
+                  return (
+                    <Star
+                      key={idx}
+                      className={`w-8 h-8 transition-transform ${
+                        earned
+                          ? 'fill-amber-400 text-[#1e293b] drop-shadow-[0_2px_0_#1e293b] scale-105'
+                          : 'fill-slate-200 text-slate-400'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <span className="text-xs font-bold text-slate-700">
+                {gauntletResult.starsEarned === 3
+                  ? '3-Star Neighborhood Mastery!'
+                  : gauntletResult.starsEarned > 0
+                    ? `Stage Cleared (${gauntletResult.starsEarned}/3 Stars)`
+                    : 'Defeat the rival house to unlock the next stage'}
+              </span>
+            </div>
+          )}
+
+          {/* Daily Block Result & Share Panel */}
+          {dailyResult && (
+            <div
+              data-testid="gameover-daily-panel"
+              className="p-3 rounded-xl bg-emerald-50/90 border-2 border-emerald-700/70 flex flex-wrap items-center justify-between gap-2.5 text-left"
+            >
+              <div className="flex flex-col gap-0.5">
+                <span className="font-display text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
+                  <CalendarDays className="w-3.5 h-3.5 text-emerald-700" />
+                  Daily Block · {dailyResult.dateKey}
+                </span>
+                <div className="flex items-center gap-2.5 text-[11px] font-bold text-emerald-800">
+                  <span className="font-mono-num">
+                    Best: {dailyResult.bestTurns !== null ? `${dailyResult.bestTurns} Turns` : '—'}
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 font-mono-num text-amber-800">
+                    <Flame className="w-3.5 h-3.5 fill-orange-500 text-orange-600" />
+                    Streak: {dailyResult.streak}
+                  </span>
+                </div>
+              </div>
+              {dailyResult.onShareSeed && (
+                <button
+                  type="button"
+                  onClick={handleShareDaily}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 border-[#1e293b] shadow-[0_2px_0_#1e293b] font-display text-xs font-extrabold cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                    sharedCopied
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white hover:bg-emerald-100 text-slate-900'
+                  }`}
+                >
+                  {sharedCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Copied!
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3.5 h-3.5 text-emerald-700" />
+                      Share Daily Seed
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Full Side-by-Side Match Stats Comparison */}
           <div className="grid grid-cols-2 gap-2.5 text-left">
             {/* Maple House Summary */}
@@ -369,23 +581,58 @@ export function GameOverModal({
           {/* Non-host online rematch status pill */}
           {mode === 'online' && !isOnlineHost && (
             <div className="px-3 py-2 rounded-xl bg-[#f6e7cb] border-2 border-[#d4b88c] text-xs font-bold text-slate-700">
-              Waiting for host to start rematch...
+              {isMidSeries ? 'Waiting for host to start next round...' : 'Waiting for host to start rematch...'}
             </div>
           )}
 
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-            {(mode !== 'online' || isOnlineHost) && (
+            {showNextRoundCta && (
               <button
                 type="button"
                 data-start="true"
-                onClick={onPlayAgain}
-                className="font-display flex-1 min-w-[130px] py-2.5 px-5 rounded-xl bg-[#d9483b] hover:bg-[#c53b2f] text-white font-bold text-base border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                onClick={seriesResult!.onNextRound}
+                className="font-display flex-1 min-w-[180px] flex items-center justify-center gap-1.5 py-2.5 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#0f172a] font-extrabold text-base border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               >
-                Play Again
+                Next Round + Mutator Draft
+                <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
             )}
-            {mode !== 'online' && onOpenMatchSetup && (
+
+            {showNextStageCta && (
+              <button
+                type="button"
+                data-start="true"
+                onClick={gauntletResult!.onNextStage}
+                className="font-display flex-1 min-w-[140px] flex items-center justify-center gap-1.5 py-2.5 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#0f172a] font-extrabold text-base border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+              >
+                Next Stage
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            )}
+
+            {canContinueControl && !showNextRoundCta && (
+              <button
+                type="button"
+                data-start={!showNextStageCta ? 'true' : undefined}
+                onClick={onPlayAgain}
+                className={`font-display flex-1 min-w-[120px] py-2.5 px-5 rounded-xl font-bold text-base border-2 border-[#1e293b] shadow-[0_3px_0_#1e293b] cursor-pointer active:translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                  showNextStageCta
+                    ? 'bg-[#f6e7cb] hover:bg-[#ebd5ae] text-slate-900'
+                    : 'bg-[#d9483b] hover:bg-[#c53b2f] text-white'
+                }`}
+              >
+                {gauntletResult
+                  ? gauntletResult.starsEarned > 0
+                    ? 'Replay Stage'
+                    : 'Retry Stage'
+                  : isSeriesOver
+                    ? 'New Series'
+                    : 'Play Again'}
+              </button>
+            )}
+
+            {mode !== 'online' && onOpenMatchSetup && !gauntletResult && !dailyResult && !showNextRoundCta && (
               <button
                 type="button"
                 onClick={onOpenMatchSetup}
@@ -395,6 +642,7 @@ export function GameOverModal({
                 Match Rules
               </button>
             )}
+
             <button
               type="button"
               onClick={onBackToTitle}

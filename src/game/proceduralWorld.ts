@@ -1,3 +1,4 @@
+import { GROUND_Y, WORLD_WIDTH } from './constants.ts';
 import type {
   BlockBlueprint,
   BlockMaterial,
@@ -502,6 +503,113 @@ export function buildLandscapeFeatureBlocks(
   return { blocks, minClearY: -520 };
 }
 
+const LANDSCAPE_CRATE_HALF = 17; // PROP_DIMS.bonus_crate is 34x34
+
+const LANDSCAPE_CRATE_LOCAL_PERCHES: Record<
+  Exclude<LandscapeFeatureId, 'open_meadow'>,
+  ReadonlyArray<Vec2>
+> = {
+  mountain_peak: [
+    { x: -178, y: -125 }, // Left Tier-1 granite shoulder (top -108)
+    { x: 178, y: -125 }, // Right Tier-1 granite shoulder (top -108)
+  ],
+  canyon_bridge: [
+    { x: -150, y: -215 }, // Left timber bridge span over cliff pier (deck top -198)
+    { x: 150, y: -215 }, // Right timber bridge span over cliff pier (deck top -198)
+  ],
+  volcano_vent: [
+    { x: -103, y: -221 }, // Left Tier-2 obsidian shoulder (top -204)
+    { x: 103, y: -221 }, // Right Tier-2 obsidian shoulder (top -204)
+  ],
+  waterfall_cliff: [
+    { x: -160, y: -277 }, // Upper waterfall ledge clear of summit boulder (top -260)
+    { x: 118, y: -185 }, // Lower mossy cascade shelf (top -168)
+  ],
+  giant_redwood: [
+    { x: -96, y: -373 }, // Balanced left leafy redwood canopy perch (top -356)
+    { x: 96, y: -373 }, // Balanced right leafy redwood canopy perch (top -356)
+  ],
+  frozen_glacier: [
+    { x: -112, y: -253 }, // Left crystal ice spire top (top -236)
+    { x: 112, y: -253 }, // Right crystal ice spire top (top -236)
+  ],
+  standing_stones: [
+    { x: -112, y: -281 }, // Left Stonehenge lintel flank above monolith (top -264)
+    { x: 112, y: -281 }, // Right Stonehenge lintel flank above monolith (top -264)
+  ],
+  floating_isles: [
+    { x: -160, y: -264 }, // Left floating sky island deck (top -247)
+    { x: 160, y: -264 }, // Right floating sky island deck (top -247)
+  ],
+};
+
+function hasCrateBlockOverlap(
+  spot: Vec2,
+  blocks: ReadonlyArray<{ x: number; y: number; w: number; h: number }>
+): boolean {
+  const sL = spot.x - LANDSCAPE_CRATE_HALF;
+  const sR = spot.x + LANDSCAPE_CRATE_HALF;
+  const sT = spot.y - LANDSCAPE_CRATE_HALF;
+  const sB = spot.y + LANDSCAPE_CRATE_HALF;
+  for (const b of blocks) {
+    const ox = Math.min(sR, b.x + b.w * 0.5) - Math.max(sL, b.x - b.w * 0.5);
+    const oy = Math.min(sB, b.y + b.h * 0.5) - Math.max(sT, b.y - b.h * 0.5);
+    if (ox > 0.5 && oy > 0.5) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns 2 mathematically non-overlapping, flat-resting Golden Bonus Crate perch spots on top
+ * or flanks of any non-meadow center-street landscape. Automatically matches the coordinate frame
+ * of `blocks` (world-space when spawned in Simulation, or local relative coords when passed raw
+ * `buildLandscapeFeatureBlocks` blueprints). Returns `[]` for `'open_meadow'`.
+ */
+export function getLandscapeBonusCrateSpots(
+  feature: LandscapeFeatureId,
+  blocks: ReadonlyArray<{ x: number; y: number; w: number; h: number; isLandscape?: boolean }>
+): Vec2[] {
+  if (feature === 'open_meadow') return [];
+
+  const landscapeBlocks = blocks.some((b) => b.isLandscape)
+    ? blocks.filter((b) => b.isLandscape)
+    : blocks;
+  const isWorldCoords =
+    landscapeBlocks.length === 0 ||
+    landscapeBlocks.some((b) => b.x > WORLD_WIDTH * 0.25 || b.y > 200);
+  const originX = isWorldCoords ? WORLD_WIDTH / 2 : 0;
+  const originY = isWorldCoords ? GROUND_Y : 0;
+
+  const chosen: Vec2[] = [];
+  const candidates = LANDSCAPE_CRATE_LOCAL_PERCHES[feature];
+  for (const localSpot of candidates) {
+    const spot: Vec2 = { x: originX + localSpot.x, y: originY + localSpot.y };
+    if (!hasCrateBlockOverlap(spot, blocks)) {
+      chosen.push(spot);
+    }
+  }
+
+  if (chosen.length < 2) {
+    const flankFallbacks: Vec2[] = [
+      { x: originX - 276, y: originY - LANDSCAPE_CRATE_HALF },
+      { x: originX + 276, y: originY - LANDSCAPE_CRATE_HALF },
+      { x: originX - 336, y: originY - LANDSCAPE_CRATE_HALF },
+      { x: originX + 336, y: originY - LANDSCAPE_CRATE_HALF },
+    ];
+    for (const fb of flankFallbacks) {
+      if (chosen.length >= 2) break;
+      const overlapsChosen = chosen.some(
+        (c) => Math.abs(c.x - fb.x) < LANDSCAPE_CRATE_HALF * 2 + 4 && Math.abs(c.y - fb.y) < LANDSCAPE_CRATE_HALF * 2 + 4
+      );
+      if (!overlapsChosen && !hasCrateBlockOverlap(fb, blocks)) {
+        chosen.push(fb);
+      }
+    }
+  }
+
+  return chosen.slice(0, 2);
+}
+
 type ProceduralThemeId =
   | 'tudor'
   | 'mediterranean'
@@ -605,7 +713,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     roofStyle: 'half_timber',
     glassStyle: 'stained_glass',
     wallpaperTint: '#f6eedc',
-    props: ['clock', 'bookshelf', 'couch', 'lamp', 'lantern'],
+    props: ['clock', 'bookshelf', 'couch', 'lamp', 'lantern', 'gas_grill'],
     roofCrown: 'chimney_gable',
     gableColor: '#475569',
     gableSecondary: '#f4ead2',
@@ -623,7 +731,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     roofStyle: 'terracotta',
     glassStyle: 'standard',
     wallpaperTint: '#fbf0db',
-    props: ['plant', 'couch', 'lantern', 'bell', 'bookshelf'],
+    props: ['plant', 'couch', 'lantern', 'bell', 'bookshelf', 'gas_grill'],
     roofCrown: 'gable',
     gableColor: '#c85a32',
     gableSecondary: '#f3d9b8',
@@ -641,7 +749,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     roofStyle: 'alpine_log',
     glassStyle: 'standard',
     wallpaperTint: '#f3e7d1',
-    props: ['clock', 'bookshelf', 'lantern', 'couch', 'lamp'],
+    props: ['clock', 'bookshelf', 'lantern', 'couch', 'lamp', 'gas_grill'],
     roofCrown: 'windmill_gable',
     gableColor: '#334e44',
     gableSecondary: '#f8fafc',
@@ -676,7 +784,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     roofStyle: 'steel',
     glassStyle: 'standard',
     wallpaperTint: '#e6f3f8',
-    props: ['helm', 'telescope', 'bell', 'lantern', 'bookshelf'],
+    props: ['helm', 'telescope', 'bell', 'lantern', 'bookshelf', 'gas_grill'],
     roofCrown: 'lighthouse',
   },
   {
@@ -692,7 +800,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     roofStyle: 'terracotta',
     glassStyle: 'standard',
     wallpaperTint: '#f7e6c9',
-    props: ['plant', 'lantern', 'bell', 'couch', 'bookshelf'],
+    props: ['plant', 'lantern', 'bell', 'couch', 'bookshelf', 'gas_grill'],
     roofCrown: 'battlement',
   },
   {
@@ -724,7 +832,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     roofStyle: 'awning',
     glassStyle: 'standard',
     wallpaperTint: '#fdf3dc',
-    props: ['couch', 'tv', 'arcade', 'bookshelf', 'plant', 'lamp'],
+    props: ['couch', 'tv', 'arcade', 'bookshelf', 'plant', 'lamp', 'gas_grill'],
     roofCrown: 'chimney_gable',
     gableColor: '#9a3412',
     gableSecondary: '#fde6c4',
@@ -774,7 +882,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     roofStyle: 'canopy',
     glassStyle: 'standard',
     wallpaperTint: '#f5ebd6',
-    props: ['arcade', 'plant', 'couch', 'lamp', 'bookshelf', 'lantern'],
+    props: ['arcade', 'plant', 'couch', 'lamp', 'bookshelf', 'lantern', 'gas_grill'],
     roofCrown: 'foliage',
   },
   {
@@ -807,7 +915,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     glassStyle: 'stained_glass',
     wallpaperTint: '#fff1f2',
     wallpaperVariants: ['#fff1f2', '#fef3c7', '#fdf2f8'],
-    props: ['clock', 'lamp', 'couch', 'bookshelf', 'plant'],
+    props: ['clock', 'lamp', 'couch', 'bookshelf', 'plant', 'gas_grill'],
     roofCrown: 'windmill_gable',
     gableColor: '#be123c',
     gableSecondary: '#ffffff',
@@ -902,7 +1010,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     roofStyle: 'circus_tent',
     glassStyle: 'stained_glass',
     wallpaperTint: '#fef9e7',
-    props: ['bell', 'arcade', 'lantern', 'lamp', 'couch'],
+    props: ['bell', 'arcade', 'lantern', 'lamp', 'couch', 'gas_grill'],
     roofCrown: 'circus_top',
     gableColor: '#dc2626',
     gableSecondary: '#fef9c3',
@@ -1029,7 +1137,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     wallpaperTint: '#f7ecc8',
     wallpaperVariants: ['#f7ecc8', '#f5f0d8', '#fae8c8'],
     wallpaperPattern: 'wood_paneling',
-    props: ['plant', 'lantern', 'helm', 'couch', 'bell'],
+    props: ['plant', 'lantern', 'helm', 'couch', 'bell', 'gas_grill'],
     roofCrown: 'tiki_thatch',
     gableColor: '#ca8a04',
     gableSecondary: '#14b8a6',
@@ -1079,7 +1187,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     wallpaperTint: '#e8d5cc',
     wallpaperVariants: ['#e8d5cc', '#e5dcd5', '#f2d9cc'],
     wallpaperPattern: 'brick_interior',
-    props: ['lantern', 'crystal', 'bell', 'clock', 'bookshelf'],
+    props: ['lantern', 'crystal', 'bell', 'clock', 'bookshelf', 'gas_grill'],
     roofCrown: 'lava_vent',
     gableColor: '#292524',
     gableSecondary: '#f97316',
@@ -1179,7 +1287,7 @@ const PROCEDURAL_THEMES: ProceduralThemeConfig[] = [
     wallpaperTint: '#f2e3c6',
     wallpaperVariants: ['#f2e3c6', '#ebdcc4', '#e8d9bd'],
     wallpaperPattern: 'wood_paneling',
-    props: ['helm', 'bell', 'lantern', 'bookshelf', 'couch'],
+    props: ['helm', 'bell', 'lantern', 'bookshelf', 'couch', 'gas_grill'],
     roofCrown: 'pirate_mast',
     gableColor: '#1e293b',
     gableSecondary: '#f8fafc',
@@ -1887,7 +1995,14 @@ function buildProceduralSkyPlatformSpec(
     blocks.push({ x: 166, y: lowerTopY - lf1H - slabH * 0.5, w: 328, h: slabH, material: theme.floorMat, style: theme.floorStyle });
     blocks.push({ x: -78, y: lowerTopY - 24, w: 34, h: 48, material: 'prop', propKind: 'tnt' });
     const pLow = pick(theme.props);
-    blocks.push({ x: 78, y: lowerTopY - PROP_DIMS[pLow].h * 0.5, w: PROP_DIMS[pLow].w, h: PROP_DIMS[pLow].h, material: 'prop', propKind: pLow });
+    blocks.push({
+      x: 78,
+      y: pLow === 'chandelier' ? lowerTopY - lf1H + PROP_DIMS[pLow].h * 0.5 : lowerTopY - PROP_DIMS[pLow].h * 0.5,
+      w: PROP_DIMS[pLow].w,
+      h: PROP_DIMS[pLow].h,
+      material: 'prop',
+      propKind: pLow,
+    });
     spots.push({ x: 232, y: lowerTopY - 24 }); // Spot 0: low front
     spots.push({ x: -232, y: lowerTopY - 24 }); // Spot 3 (will reorder below)
 
@@ -1956,7 +2071,14 @@ function buildProceduralSkyPlatformSpec(
         spots.push({ x: 170, y: curY - 24 });
       } else if (ut === 1) {
         const pMid = pick(theme.props);
-        blocks.push({ x: -98, y: curY - PROP_DIMS[pMid].h * 0.5, w: PROP_DIMS[pMid].w, h: PROP_DIMS[pMid].h, material: 'prop', propKind: pMid });
+        blocks.push({
+          x: -98,
+          y: pMid === 'chandelier' ? curY - wh + PROP_DIMS[pMid].h * 0.5 : curY - PROP_DIMS[pMid].h * 0.5,
+          w: PROP_DIMS[pMid].w,
+          h: PROP_DIMS[pMid].h,
+          material: 'prop',
+          propKind: pMid,
+        });
         spots.push({ x: 98, y: curY - 24 });
       } else {
         spots.push({ x: 0, y: curY - 24 });
@@ -2140,7 +2262,14 @@ function buildProceduralSkyPlatformSpec(
             const pKind = pick(theme.props);
             const dims = PROP_DIMS[pKind];
             if (hw * 2 >= dims.w + 96) {
-              blocks.push({ x: isl.cx - Math.round(hw * 0.46), y: curY - dims.h * 0.5, w: dims.w, h: dims.h, material: 'prop', propKind: pKind });
+              blocks.push({
+                x: isl.cx - Math.round(hw * 0.46),
+                y: pKind === 'chandelier' ? curY - wh + dims.h * 0.5 : curY - dims.h * 0.5,
+                w: dims.w,
+                h: dims.h,
+                material: 'prop',
+                propKind: pKind,
+              });
               islandSpots.push({ x: isl.cx + Math.round(hw * 0.36), y: curY - 24 });
             } else {
               islandSpots.push({ x: isl.cx, y: curY - 24 });
@@ -2153,7 +2282,14 @@ function buildProceduralSkyPlatformSpec(
           } else {
             const pKind = pick(theme.props);
             const dims = PROP_DIMS[pKind];
-            blocks.push({ x: isl.cx, y: curY - dims.h * 0.5, w: dims.w, h: dims.h, material: 'prop', propKind: pKind });
+            blocks.push({
+              x: isl.cx,
+              y: pKind === 'chandelier' ? curY - wh + dims.h * 0.5 : curY - dims.h * 0.5,
+              w: dims.w,
+              h: dims.h,
+              material: 'prop',
+              propKind: pKind,
+            });
           }
         }
 
@@ -2300,7 +2436,14 @@ function buildProceduralLandscapeHouseSpec(
         const pKind = pick(theme.props);
         const dims = PROP_DIMS[pKind];
         if (cols[1] - cols[0] >= dims.w + 42) {
-          blocks.push({ x: Math.round(bayMidLeft), y: curY - dims.h * 0.5, w: dims.w, h: dims.h, material: 'prop', propKind: pKind });
+          blocks.push({
+            x: Math.round(bayMidLeft),
+            y: pKind === 'chandelier' ? curY - h + dims.h * 0.5 : curY - dims.h * 0.5,
+            w: dims.w,
+            h: dims.h,
+            material: 'prop',
+            propKind: pKind,
+          });
         }
       }
 
@@ -3628,10 +3771,19 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
     tierIdx: number;
     cx: number;
     floorY: number;
+    ceilBottomY: number;
+    hasOverheadSlab: boolean;
     width: number;
     isStreetFront: boolean;
   }
   const allBays: BaySlot[] = [];
+
+  const isSteelTheme =
+    theme.id === 'industrial' ||
+    theme.id === 'dreadnought' ||
+    theme.id === 'skytech' ||
+    theme.id === 'rocket_pad' ||
+    theme.id === 'submarine_dock';
 
   for (const tier of tiers) {
     const wallCy = tier.floorY - tier.wallH * 0.5;
@@ -3704,6 +3856,20 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
         }
         prevColWasGlass = mat === 'glass';
 
+        // Promote a Story-1 central support pier on steel themes to genuine conductive steel
+        const isSteelCorePier =
+          isSteelTheme &&
+          tier.tierIdx === 0 &&
+          !sp.openAir &&
+          !isRightOuter &&
+          mat !== 'glass' &&
+          ((sp.cols.length >= 3 && ci === Math.floor(sp.cols.length / 2)) ||
+            (sp.cols.length === 2 && ci === 0));
+        if (isSteelCorePier) {
+          mat = 'steel';
+          if (theme.id === 'industrial') style = 'steel';
+        }
+
         blocks.push({
           x: colX,
           y: wallCy,
@@ -3721,10 +3887,15 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
             tier.tierIdx === 0 ||
             tiers[tier.tierIdx - 1].slabLefts.some((s) => bayCx >= s.left + 26 && bayCx <= s.right - 26);
           if (bayW >= 82 && hasFloorUnderBay) {
+            const hasOverheadSlab = tier.slabLefts.some(
+              (s) => bayCx - 22 >= s.left && bayCx + 22 <= s.right
+            );
             allBays.push({
               tierIdx: tier.tierIdx,
               cx: bayCx,
               floorY: tier.floorY,
+              ceilBottomY: tier.floorY - tier.wallH,
+              hasOverheadSlab,
               width: bayW,
               isStreetFront: isRightmostSpan && ci === sp.cols.length - 2,
             });
@@ -3741,14 +3912,21 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
         tier.tierIdx === 0 &&
         (theme.id === 'villa' || theme.id === 'mediterranean') &&
         si === tier.slabLefts.length - 1;
+      const useSteelTransferGirder = !isTopTier && tier.tierIdx === 0 && isSteelTheme && !useAwning;
 
       blocks.push({
         x: slab.cx,
         y: slabCy,
         w: slab.w,
         h: tier.slabH,
-        material: isTopTier || useAwning ? 'roof' : theme.floorMat,
-        style: isTopTier ? theme.roofStyle : useAwning ? 'awning' : theme.floorStyle,
+        material: isTopTier || useAwning ? 'roof' : useSteelTransferGirder ? 'steel' : theme.floorMat,
+        style: isTopTier
+          ? theme.roofStyle
+          : useAwning
+            ? 'awning'
+            : useSteelTransferGirder && theme.id === 'industrial'
+              ? 'steel'
+              : theme.floorStyle,
       });
     }
 
@@ -4873,6 +5051,7 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
     } else if (
       !placedChandelier &&
       bay.tierIdx >= 1 &&
+      bay.hasOverheadSlab &&
       bay.width >= PROP_DIMS.chandelier.w + 34 &&
       (theme.id === 'cathedral' ||
         theme.id === 'beaux_arts' ||
@@ -4884,7 +5063,7 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
       const dims = PROP_DIMS.chandelier;
       blocks.push({
         x: bay.cx,
-        y: bay.floorY - dims.h * 0.5,
+        y: bay.ceilBottomY + dims.h * 0.5,
         w: dims.w,
         h: dims.h,
         material: 'prop',
@@ -4892,12 +5071,13 @@ export function generateProceduralHouseSpec(seed: string, slot: 'left' | 'right'
       });
       placedChandelier = true;
     } else if (rng() < 0.78) {
-      const pKind = pick(theme.props);
+      const rawKind = pick(theme.props);
+      const pKind: PropKind = rawKind === 'chandelier' && !bay.hasOverheadSlab ? 'lantern' : rawKind;
       const dims = PROP_DIMS[pKind];
       if (bay.width >= dims.w + 34) {
         blocks.push({
           x: bay.cx,
-          y: bay.floorY - dims.h * 0.5,
+          y: pKind === 'chandelier' ? bay.ceilBottomY + dims.h * 0.5 : bay.floorY - dims.h * 0.5,
           w: dims.w,
           h: dims.h,
           material: 'prop',
